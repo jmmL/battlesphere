@@ -1,6 +1,6 @@
 #wa-splash{position:fixed;inset:0;z-index:10000;display:flex;align-items:center;justify-content:center;padding:2rem;background:#14171c;color:#eee;font:16px system-ui,sans-serif;text-align:center}
 #wa-splash[hidden],#wa-panel[hidden]{display:none}
-/* The arena's feedback button has nowhere to send to here. */
+/* Battlesphere's feedback button has nowhere to send to here. */
 .feedback-badge{display:none!important}
 #wa-gear{position:fixed;right:env(safe-area-inset-right);top:35%;z-index:10002;width:32px;height:40px;border-radius:8px 0 0 8px;border:1px solid #555;background:#20242b;color:#eee;font-size:18px;opacity:.85}
 #wa-panel{position:fixed;right:38px;top:10dvh;z-index:10001;width:min(22rem,calc(100vw - 46px));max-height:80dvh;overflow:auto;display:flex;flex-direction:column;gap:.6rem;padding:1rem;border:1px solid #555;border-radius:10px;background:#20242b;color:#eee;font:14px system-ui,sans-serif}

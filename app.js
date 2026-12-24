@@ -34,6 +34,10 @@
   const started = new Promise((res, rej) => { ready = res; failed = rej; });
   const calls = new Map();
   let nextID = 1;
+  const bootConfig = () => {
+    const q = new URLSearchParams(search);
+    return { Set: settings.set, TimeLimitMs: settings.limit * 1000, Check: q.has('check'), Trace: q.has('trace'), NoYield: q.has('noyield') };
+  };
   const boot = async () => {
     // Card images are served by the service worker, so wait until it controls the page.
     if (navigator.serviceWorker) {
@@ -65,7 +69,7 @@
       else if (d.fail) fail(d.fail);
       else calls.get(d.id)?.(d.kind, d.v);
     };
-    worker.postMessage({ boot: { Set: settings.set, TimeLimitMs: settings.limit * 1000, Check: new URLSearchParams(search).has('check'), Trace: new URLSearchParams(search).has('trace'), NoYield: new URLSearchParams(search).has('noyield') } });
+    worker.postMessage({ boot: bootConfig() });
   };
   const report = () => [navigator.userAgent, 'cores ' + navigator.hardwareConcurrency, 'settings ' + JSON.stringify(settings), '--- log ---', ...lines].join('\n');
 
@@ -100,6 +104,37 @@
     }
     log('speed test finished');
   };
+  // ?speedtest&copies=N asks whether this device can hold N engines at once, which searching on N cores needs: one
+  // more engine at a time is started, and then all of them run the speed test together.
+  const copies = async (n) => {
+    await started;
+    const all = [worker];
+    const extra = (k) => new Promise((res, rej) => {
+      const w = new Worker(BASE + '/worker.js');
+      w.onerror = (e) => rej(new Error('copy ' + k + ': ' + (e.message || 'stopped')));
+      w.onmessage = ({ data: d }) => {
+        if (d.ready) res(w);
+        else if (d.fail) { log('copy ' + k + ' failed: ' + d.fail); rej(new Error(d.fail)); }
+      };
+      w.postMessage({ boot: bootConfig() });
+    });
+    for (let k = 2; k <= n; k++) {
+      log('starting engine copy ' + k + ' of ' + n);
+      all.push(await extra(k));
+      log('RESULT ' + k + ' engines are up');
+    }
+    const began = Date.now();
+    await Promise.all(all.map((w, i) => new Promise((res, rej) => {
+      const line = (s) => {
+        if (s === null) return res();
+        if (/^(RESULT|speed test)/.test(s)) log('copy ' + (i + 1) + ': ' + s);
+      };
+      if (i === 0) benchSays = line;
+      else w.onmessage = ({ data: d }) => { if (d.bench !== undefined) line(d.bench); else if (d.fail) rej(new Error(d.fail)); };
+      w.postMessage({ bench: true });
+    })));
+    log('RESULT ' + n + ' engines each played the test at once in ' + ((Date.now() - began) / 1000).toFixed(1) + ' s');
+  };
   // ?speedtest runs the test by itself; &report=NAME also posts the log there, for a test driven from a computer.
   // &set=fdn or mh3 picks the cards.
   const auto = async (query) => {
@@ -107,7 +142,8 @@
     const post = () => to && fetch(to, { method: 'POST', body: report() }).catch(() => {});
     const every = setInterval(post, 3000);
     try {
-      await speedTest(() => {});
+      const n = +query.get('copies');
+      if (n) await copies(n); else await speedTest(() => {});
     } catch (e) {
       log('speed test failed: ' + e.message);
     }
