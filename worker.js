@@ -50,6 +50,8 @@ async function boot(cfg) {
   go.env = { HOME: '/', TMPDIR: '/tmp', GOGC: '50', ALINE_TIMES: '1', ORGANIC_PPROF: 'counters' };
   if (cfg.Check) go.env.ORGANIC_WASM_CHECK = '1';
   if (cfg.Record) go.env.CHECK_RECORD = '1';
+  if (cfg.Trace) go.env.WEB_TRACE = '1';
+  if (cfg.NoYield) go.env.WEB_NOYIELD = '1';
   go.exit = (c) => say({ fail: 'the engine stopped (code ' + c + ')' });
   let kern;
   go.importObject.kern = {};

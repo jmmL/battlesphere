@@ -65,7 +65,7 @@
       else if (d.fail) fail(d.fail);
       else calls.get(d.id)?.(d.kind, d.v);
     };
-    worker.postMessage({ boot: { Set: settings.set, TimeLimitMs: settings.limit * 1000, Check: new URLSearchParams(search).has('check'), NoRoom: new URLSearchParams(search).has('noroom') } });
+    worker.postMessage({ boot: { Set: settings.set, TimeLimitMs: settings.limit * 1000, Check: new URLSearchParams(search).has('check'), NoRoom: new URLSearchParams(search).has('noroom'), Trace: new URLSearchParams(search).has('trace'), NoYield: new URLSearchParams(search).has('noyield') } });
   };
   const report = () => [navigator.userAgent, 'cores ' + navigator.hardwareConcurrency, 'settings ' + JSON.stringify(settings), '--- log ---', ...lines].join('\n');
 
