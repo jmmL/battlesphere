@@ -1,7 +1,7 @@
 // Offline: the app's own files are cached when first fetched; card images are kept in a cache of their own, which a
 // new version of the app does not throw away.
 'use strict';
-const APP = 'app-206e447ecd46';
+const APP = 'app-eb1b056d3d8d';
 const ART = 'card-images';
 const base = new URL('./', self.location).pathname;
 
@@ -9,7 +9,7 @@ const base = new URL('./', self.location).pathname;
 self.addEventListener('install', (e) => e.waitUntil((async () => {
   const cache = await caches.open(APP);
   // 'reload': a new version must not be built from the browser's stale copies of the old one.
-  await cache.addAll(['index.html', 'app.js', 'app.css', 'worker.js', 'load.js', 'memfs.js', 'wasm_exec.js'].map((f) => new Request(base + f, { cache: 'reload' })));
+  await cache.addAll(['index.html', 'app.js', 'app.css', 'worker.js', 'load.js', 'corebench.js', 'memfs.js', 'wasm_exec.js'].map((f) => new Request(base + f, { cache: 'reload' })));
   await self.skipWaiting();
 })()));
 self.addEventListener('activate', (e) => e.waitUntil((async () => {

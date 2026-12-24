@@ -60,10 +60,42 @@
       else if (d.log !== undefined) log(d.log);
       else if (d.ready) { isReady = true; log('ready'); ready(); offerGame(); }
       else if (d.save) keep(d.save);
+      else if (d.bench !== undefined) benchSays(d.bench);
       else if (d.fail) fail(d.fail);
       else calls.get(d.id)?.(d.kind, d.v);
     };
     worker.postMessage({ boot: { Set: settings.set, TimeLimitMs: settings.limit * 1000 } });
+  };
+  // ---- the speed test: the engine's fixed moves, then how much more the network maths does on several cores ----
+  let benchSays = () => {};
+  const cores = (n) => new Promise((res, rej) => {
+    const all = [...Array(n)].map(() => new Worker(BASE + '/corebench.js'));
+    let got = 0, sum = 0;
+    for (const w of all) {
+      w.onerror = (e) => rej(new Error(e.message || 'core test did not start'));
+      w.onmessage = (e) => {
+        if (e.data.fail) return rej(new Error(e.data.fail));
+        sum += e.data.rate;
+        if (++got === n) { all.forEach((x) => x.terminate()); res(sum); }
+      };
+      w.postMessage({ ms: 3000 });
+    }
+  });
+  const speedTest = async (show) => {
+    await started;
+    log('speed test started');
+    await new Promise((done) => {
+      benchSays = (s) => { if (s === null) return done(); log(s); show(s); };
+      worker.postMessage({ bench: true });
+    });
+    let one = 0;
+    for (const n of [1, 2, 3, 4, 6]) {
+      show('testing ' + n + (n > 1 ? ' cores' : ' core'));
+      const rate = await cores(n);
+      one = one || rate;
+      log('RESULT network maths on ' + n + ' workers: ' + rate.toFixed(1) + ' GFLOP/s, ' + (rate / one).toFixed(2) + 'x one worker');
+    }
+    log('speed test finished');
   };
   const screen = () => {
     const s = el('script', { type: 'module', src: BASE + '/' + document.querySelector('meta[name="webapp-screen"]').content });
@@ -423,11 +455,26 @@
       dl.disabled = false;
       lock?.release();
     };
+    const test = el('button', { textContent: 'Speed test (2 to 3 minutes)' });
+    test.onclick = async () => {
+      test.disabled = true;
+      let lock;
+      try { lock = await navigator.wakeLock?.request('screen'); } catch (_) {}
+      try {
+        await speedTest((s) => { got.textContent = s; });
+        got.textContent = 'Done. Tap Copy log and send it.';
+      } catch (e) {
+        log('speed test failed: ' + e.message);
+        got.textContent = 'The test stopped: ' + e.message + '. Tap Copy log and send it.';
+      }
+      test.disabled = false;
+      lock?.release();
+    };
     const panel = el('div', { id: 'wa-panel', hidden: true },
       select('Cards', [['fdn', 'Foundations'], ['mh3', 'Modern Horizons 3']], settings.set, (v) => { settings.set = v; save(); location.assign(BASE + '/'); }),
       select('Bot time limit per move', [['0', 'none (full strength)'], ['10', '10 seconds'], ['20', '20 seconds'], ['5', '5 seconds']], String(settings.limit), (v) => { settings.limit = +v; save(); location.assign(BASE + '/'); }),
       el('p', { className: 'wa-note', textContent: 'A time limit makes the bot weaker by an amount not yet measured. Changing either setting ends the current game.' }),
-      dl, got, copy, text,
+      dl, test, got, copy, text,
       el('p', { className: 'wa-note', textContent: 'Unofficial fan content, not approved or endorsed by Wizards of the Coast. Card images and text come from Scryfall. Portions of the materials used are property of Wizards of the Coast.' }));
     const gear = el('button', { id: 'wa-gear', textContent: '⚙', ariaLabel: 'App settings' });
     gear.onclick = () => { panel.hidden = !panel.hidden; };

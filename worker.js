@@ -38,6 +38,7 @@ async function boot(cfg) {
   self.gorgeFail = (s) => say({ fail: s });
   self.gorgeReady = () => say({ ready: true });
   self.gorgeSave = (seed, intents) => say({ save: { seed, intents } });
+  self.gorgeBenchLine = (s) => say({ bench: s });
   self.gorgeResume = (seed) => {
     const r = resume;
     if (!r || r.seed !== seed) return '';
@@ -47,7 +48,7 @@ async function boot(cfg) {
   self.gorgeReply = (id, kind, v) => (kind === 'chunk' ? say({ id, kind, v }, [v.buffer]) : say({ id, kind, v }));
 
   const go = new Go();
-  go.env = { HOME: '/', TMPDIR: '/tmp', GOGC: '50', ALINE_TIMES: '1' };
+  go.env = { HOME: '/', TMPDIR: '/tmp', GOGC: '50', ALINE_TIMES: '1', ORGANIC_PPROF: 'counters' };
   if (cfg.Check) go.env.ORGANIC_WASM_CHECK = '1';
   go.exit = (c) => say({ fail: 'the engine stopped (code ' + c + ')' });
   let kern;
@@ -74,6 +75,7 @@ onmessage = (e) => {
   const d = e.data;
   if (d.resume) resume = d.resume;
   else if (d.boot) boot(d.boot).catch((x) => say({ fail: String((x && x.stack) || x) }));
+  else if (d.bench) self.gorgeBench();
   else if (d.abort !== undefined) self.gorgeAbort && self.gorgeAbort(d.abort);
   else self.gorgeRequest(d.id, d.method, d.path, d.headers, d.body);
 };
