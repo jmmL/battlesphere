@@ -60,18 +60,8 @@ async function boot(cfg) {
   const kwasm = await load.bytes('kern.wasm');
   say({ status: 'Compiling the engine (up to a minute)' });
   const { instance } = await WebAssembly.instantiate(wasm, go.importObject);
-  // The memory is grown once, here, to more than the engine uses, so that it does not grow under kern.wasm later:
-  // on an iPhone, answers went wrong while it did (the network check, 24 Dec 2026).
-  const memory = instance.exports.mem, mb = () => memory.buffer.byteLength >> 20;
-  if (!cfg.NoRoom) {
-    try {
-      memory.grow(Math.max(0, 768 - mb()) << 4); // 16 pages to the MB
-    } catch (e) {
-      say({ log: 'could not reserve memory: ' + e.message });
-    }
-  }
-  say({ log: 'memory ' + mb() + ' MB' });
-  self.gorgeBenchLine = (s) => { if (s === null) say({ log: 'memory after the test ' + mb() + ' MB' }); say({ bench: s }); };
+  const memory = instance.exports.mem;
+  self.gorgeBenchLine = (s) => say({ bench: s });
   const env = { memory, expf: (x) => Math.fround(Math.exp(x)), tanh: Math.tanh };
   kern = (await WebAssembly.instantiate(kwasm, { env })).instance.exports;
   self.gorgeKern = kern; // the program moves the module's stack into its own memory as it starts
