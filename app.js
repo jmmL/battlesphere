@@ -12,7 +12,7 @@
     document.head.append(m);
   }
 
-  const settings = Object.assign({ set: 'fdn', limit: 0, second: 'off' }, JSON.parse(localStorage.getItem('webapp.settings') || '{}'));
+  const settings = Object.assign({ set: 'fdn', limit: 0, second: 'on' }, JSON.parse(localStorage.getItem('webapp.settings') || '{}'));
   const save = () => localStorage.setItem('webapp.settings', JSON.stringify(settings));
   const t0 = performance.now();
   const lines = [];
