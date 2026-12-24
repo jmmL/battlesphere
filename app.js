@@ -29,23 +29,36 @@
   };
 
   // ---- the engine worker ----
-  let worker, ready, failed;
+  let worker, ready, failed, isReady = false;
   const started = new Promise((res, rej) => { ready = res; failed = rej; });
   const calls = new Map();
   let nextID = 1;
   const boot = async () => {
     // Card images are served by the service worker, so wait until it controls the page.
     if (navigator.serviceWorker) {
-      await navigator.serviceWorker.register(BASE + '/sw.js', { scope: BASE + '/' });
+      const had = !!navigator.serviceWorker.controller;
+      // A newer version of the app has taken over: start again with its files, unless a game is already up.
+      let running = false;
+      started.then(() => { running = true; }, () => {});
+      if (had) navigator.serviceWorker.addEventListener('controllerchange', () => { if (!running) location.reload(); });
+      const reg = await navigator.serviceWorker.register(BASE + '/sw.js', { scope: BASE + '/', updateViaCache: 'none' });
+      reg.update().catch((e) => log('update check: ' + e.message));
       if (!navigator.serviceWorker.controller) await new Promise((r) => navigator.serviceWorker.addEventListener('controllerchange', r, { once: true }));
     }
     worker = new Worker(BASE + '/worker.js');
-    worker.onerror = (e) => fail('the engine stopped: ' + e.message);
+    worker.onerror = (e) => fail('the engine stopped: ' + (e.message || 'its script did not load'));
+    // Silence while loading is a failure too: say where it stopped.
+    let last = 'starting the worker', watch;
+    const heard = () => { clearTimeout(watch); watch = setTimeout(() => fail('no progress for 3 minutes; last step: ' + last), 180000); };
+    heard();
     worker.onmessage = (e) => {
       const d = e.data;
-      if (d.log !== undefined) log(d.log);
-      else if (d.status) { log(d.status); splash(d.status); }
-      else if (d.ready) { log('ready'); ready(); offerGame(); }
+      if (d.ready || d.fail) clearTimeout(watch);
+      else if (d.progress !== undefined || d.status || d.log !== undefined) { if (!isReady) heard(); }
+      if (d.progress !== undefined) { last = d.progress; splash(d.progress); }
+      else if (d.status) { last = d.status; log(d.status); splash(d.status); }
+      else if (d.log !== undefined) log(d.log);
+      else if (d.ready) { isReady = true; log('ready'); ready(); offerGame(); }
       else if (d.save) keep(d.save);
       else if (d.fail) fail(d.fail);
       else calls.get(d.id)?.(d.kind, d.v);

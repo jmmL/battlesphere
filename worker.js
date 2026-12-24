@@ -1,26 +1,23 @@
 // The engine's worker: fetches the data bundles, mounts them, starts the program, and passes the page's requests to it.
 'use strict';
-importScripts('memfs.js', 'wasm_exec.js');
+importScripts('memfs.js', 'wasm_exec.js', 'load.js');
 
 const say = (m, transfer) => postMessage(m, transfer);
 
-async function get(url) {
-  const r = await fetch(url);
-  if (!r.ok) throw new Error(url + ': HTTP ' + r.status);
-  return r;
-}
+let shown = 0;
+const load = loader({
+  log: (s) => say({ log: s }),
+  progress: (done, total) => {
+    const now = Date.now();
+    if (now - shown < 250 && done !== total) return;
+    shown = now;
+    say({ progress: 'Loading ' + (done / 1e6).toFixed(0) + ' of ' + (total / 1e6).toFixed(0) + ' MB' });
+  },
+});
 
-// bundle mounts data/<name>: part by part, so that no file is held twice.
-async function bundle(mem, name) {
-  const m = await (await get('data/' + name + '.json')).json();
-  const all = new Uint8Array(m.size);
-  let at = 0;
-  for (const p of m.parts) {
-    say({ status: 'Loading ' + name + ' (' + Math.round((100 * at) / m.size) + '%)' });
-    const b = new Uint8Array(await (await get('data/' + p)).arrayBuffer());
-    all.set(b, at);
-    at += b.length;
-  }
+// bundle mounts a data bundle.
+async function bundle(mem, m) {
+  const all = await load.whole(m, 'data/');
   for (const [path, off, len] of m.files) mem.put(path, all.subarray(off, off + len));
   for (const d of m.dirs) mem.mkdirs(d);
 }
@@ -28,8 +25,11 @@ async function bundle(mem, name) {
 async function boot(cfg) {
   const mem = memfs((line) => say({ log: line }));
   self.fs = mem.fs;
-  await bundle(mem, 'common');
-  await bundle(mem, cfg.Set);
+  say({ status: 'Checking the files' });
+  const [common, set, engine] = await Promise.all(['data/common.json', 'data/' + cfg.Set + '.json', 'engine.json'].map(load.json));
+  load.expect(common.size + set.size + engine.size);
+  await bundle(mem, common);
+  await bundle(mem, set);
   mem.mkdirs('/data');
   mem.mkdirs('/tmp');
 
@@ -46,7 +46,6 @@ async function boot(cfg) {
   };
   self.gorgeReply = (id, kind, v) => (kind === 'chunk' ? say({ id, kind, v }, [v.buffer]) : say({ id, kind, v }));
 
-  say({ status: 'Starting the engine' });
   const go = new Go();
   go.env = { HOME: '/', TMPDIR: '/tmp', GOGC: '50', ALINE_TIMES: '1' };
   if (cfg.Check) go.env.ORGANIC_WASM_CHECK = '1';
@@ -54,28 +53,22 @@ async function boot(cfg) {
   let kern;
   go.importObject.kern = {};
   for (const f of ['gemmNT', 'gemmNN', 'wsize', 'insize', 'bufsize', 'rowsize', 'fwd', 'fwdrows']) go.importObject.kern[f] = (...a) => kern[f](...a);
-  const [wasm, kwasm] = await Promise.all([
-    (async () => {
-      const m = await (await get('engine.json')).json();
-      const all = new Uint8Array(m.size);
-      let at = 0;
-      for (const p of m.parts) {
-        const b = new Uint8Array(await (await get(p)).arrayBuffer());
-        all.set(b, at);
-        at += b.length;
-      }
-      return all;
-    })(),
-    get('kern.wasm').then((r) => r.arrayBuffer()),
-  ]);
+  const wasm = await load.whole(engine, '');
+  const kwasm = await load.bytes('kern.wasm');
+  say({ status: 'Compiling the engine (up to a minute)' });
   const { instance } = await WebAssembly.instantiate(wasm, go.importObject);
   const env = { memory: instance.exports.mem, expf: (x) => Math.fround(Math.exp(x)), tanh: Math.tanh };
   kern = (await WebAssembly.instantiate(kwasm, { env })).instance.exports;
   self.gorgeKern = kern; // the program moves the module's stack into its own memory as it starts
+  say({ status: 'Starting the engine' });
   await go.run(instance);
 }
 
 let resume = null; // the saved game the page is about to remake
+
+// Whatever goes wrong in here reaches the page's log.
+addEventListener('error', (e) => say({ fail: 'engine error: ' + e.message + ' (' + (e.filename || '').split('/').pop() + ':' + e.lineno + ')' }));
+addEventListener('unhandledrejection', (e) => say({ fail: 'engine error: ' + ((e.reason && (e.reason.stack || e.reason.message)) || e.reason) }));
 
 onmessage = (e) => {
   const d = e.data;
