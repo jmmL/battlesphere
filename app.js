@@ -66,6 +66,8 @@
     };
     worker.postMessage({ boot: { Set: settings.set, TimeLimitMs: settings.limit * 1000 } });
   };
+  const report = () => [navigator.userAgent, 'cores ' + navigator.hardwareConcurrency, 'settings ' + JSON.stringify(settings), '--- log ---', ...lines].join('\n');
+
   // ---- the speed test: the engine's fixed moves, then how much more the network maths does on several cores ----
   let benchSays = () => {};
   const cores = (n) => new Promise((res, rej) => {
@@ -96,6 +98,21 @@
       log('RESULT network maths on ' + n + ' workers: ' + rate.toFixed(1) + ' GFLOP/s, ' + (rate / one).toFixed(2) + 'x one worker');
     }
     log('speed test finished');
+  };
+  // ?speedtest runs the test by itself; &report=NAME also posts the log there, for a test driven from a computer.
+  // &set=fdn or mh3 picks the cards.
+  const auto = async (query) => {
+    const to = query.get('report');
+    const post = () => to && fetch(to, { method: 'POST', body: report() }).catch(() => {});
+    const every = setInterval(post, 3000);
+    try {
+      await speedTest(() => {});
+    } catch (e) {
+      log('speed test failed: ' + e.message);
+    }
+    clearInterval(every);
+    log('automatic run over');
+    post();
   };
   const screen = () => {
     const s = el('script', { type: 'module', src: BASE + '/' + document.querySelector('meta[name="webapp-screen"]').content });
@@ -434,7 +451,6 @@
     };
     const got = el('p', { className: 'wa-note' });
     const text = el('textarea', { readOnly: true, rows: 8 });
-    const report = () => [navigator.userAgent, 'cores ' + navigator.hardwareConcurrency, 'settings ' + JSON.stringify(settings), '--- log ---', ...lines].join('\n');
     const copy = el('button', { textContent: 'Copy log' });
     copy.onclick = async () => {
       text.value = report();
@@ -481,5 +497,8 @@
     document.body.append(splashEl, panel, gear);
   };
   addEventListener('DOMContentLoaded', draw);
+  const query = new URLSearchParams(location.search);
+  if (query.get('set') === 'fdn' || query.get('set') === 'mh3') { settings.set = query.get('set'); save(); }
   boot().catch((e) => fail(e.message));
+  if (query.has('speedtest')) auto(query);
 })();

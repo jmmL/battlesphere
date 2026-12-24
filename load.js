@@ -3,7 +3,7 @@
 // failure names its file. (The service worker leaves these pieces to this file.)
 'use strict';
 const PARTS = 'parts';
-const loader = ({ log, progress, tries = 5, silence = 15000, slow = 20000, pause = 1500 }) => {
+const loader = ({ log, progress, tries = 5, silence = 5000, slow = 20000, pause = 1500 }) => {
   let done = 0, total = 0;
   const report = (n) => { done += n; progress(done, total); };
   const why = (e) => (e && (e.name + ': ' + e.message)) || String(e);
