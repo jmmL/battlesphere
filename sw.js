@@ -10,6 +10,11 @@ self.addEventListener('install', (e) => e.waitUntil((async () => {
   const cache = await caches.open(APP);
   // 'reload': a new version must not be built from the browser's stale copies of the old one.
   await cache.addAll(['index.html', 'app.js', 'app.css', 'worker.js', 'load.js', 'corebench.js', 'memfs.js', 'wasm_exec.js'].map((f) => new Request(base + f, { cache: 'reload' })));
+  // The screen's script and styles have build-made names, so they are read from the page. Its styles load before this
+  // worker is in control: without this, a first visit reopened offline has no styles.
+  const page = await (await cache.match(base + 'index.html')).text();
+  const assets = [...page.matchAll(/(?:href|src|content)="([^"]*assets\/[^"]+)"/g)].map((m) => new URL(m[1], self.location).pathname);
+  await cache.addAll(assets.map((u) => new Request(u, { cache: 'reload' })));
   await self.skipWaiting();
 })()));
 self.addEventListener('activate', (e) => e.waitUntil((async () => {
