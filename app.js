@@ -4,6 +4,7 @@
 'use strict';
 (() => {
   const BASE = new URL('.', document.currentScript.src).pathname.replace(/\/$/, '');
+  const search = location.search; // read now: the screen rewrites the address
   for (const [name, content] of [['gorge-base', BASE], ['gorge-cards', BASE]]) {
     const m = document.createElement('meta');
     m.name = name;
@@ -64,7 +65,7 @@
       else if (d.fail) fail(d.fail);
       else calls.get(d.id)?.(d.kind, d.v);
     };
-    worker.postMessage({ boot: { Set: settings.set, TimeLimitMs: settings.limit * 1000 } });
+    worker.postMessage({ boot: { Set: settings.set, TimeLimitMs: settings.limit * 1000, Check: new URLSearchParams(search).has('check') } });
   };
   const report = () => [navigator.userAgent, 'cores ' + navigator.hardwareConcurrency, 'settings ' + JSON.stringify(settings), '--- log ---', ...lines].join('\n');
 
@@ -497,7 +498,7 @@
     document.body.append(splashEl, panel, gear);
   };
   addEventListener('DOMContentLoaded', draw);
-  const query = new URLSearchParams(location.search);
+  const query = new URLSearchParams(search);
   if (query.get('set') === 'fdn' || query.get('set') === 'mh3') { settings.set = query.get('set'); save(); }
   boot().catch((e) => fail(e.message));
   if (query.has('speedtest')) auto(query);
