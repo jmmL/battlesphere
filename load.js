@@ -133,6 +133,20 @@ const loader = ({ log, progress, tries = 5, silence = 5000, slow = 20000, pause 
       return r.arrayBuffer();
     }),
     expect(bytes) { total += bytes; },
+    // some gives copies of the files of m that want(path) picks, reading only the pieces that hold them.
+    async some(m, prefix, want) {
+      const files = m.files.filter(([path]) => want(path)).map(([path, off, len]) => ({ path, off, data: new Uint8Array(len) }));
+      let at = 0;
+      for (const p of m.parts) {
+        const inside = files.filter((f) => f.off < at + p.n && f.off + f.data.length > at);
+        if (inside.length) {
+          const b = await part({ f: prefix + p.f, n: p.n, h: p.h });
+          for (const f of inside) f.data.set(b.subarray(Math.max(f.off - at, 0), f.off + f.data.length - at), Math.max(at - f.off, 0));
+        }
+        at += p.n;
+      }
+      return files.map((f) => [f.path, f.data]);
+    },
     // whole puts a file's pieces together. prefix is the folder the manifest's names are in.
     async whole(m, prefix) {
       const all = new Uint8Array(m.size);

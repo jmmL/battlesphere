@@ -15,28 +15,46 @@ const load = loader({
   },
 });
 
-// bundle mounts a data bundle.
-async function bundle(mem, m) {
-  const all = await load.whole(m, 'data/');
-  for (const [path, off, len] of m.files) mem.put(path, all.subarray(off, off + len));
+// bundle mounts a data bundle, or only the files that `only` picks.
+async function bundle(mem, m, only) {
+  if (only) for (const [path, data] of await load.some(m, 'data/', only)) mem.put(path, data);
+  else {
+    const all = await load.whole(m, 'data/');
+    for (const [path, off, len] of m.files) mem.put(path, all.subarray(off, off + len));
+  }
   for (const d of m.dirs) mem.mkdirs(d);
 }
 
-async function boot(cfg) {
+// The port to the other engine (go/helper.go), and what the page needs to start a second one.
+let link, shared;
+const listen = () => { link.onmessage = (e) => self.gorgeLinkIn(e.data); };
+self.gorgeLinkOut = (b) => { if (link) link.postMessage(b, [b.buffer]); };
+const rest = new MessageChannel();
+rest.port1.onmessage = () => self.gorgeRested();
+self.gorgeRest = () => rest.port2.postMessage(0);
+
+// The second engine reads only the card tables, not the cards' own files.
+const tables = (path) => path.startsWith('/cards/kernel-tables/') || path === '/cards/cards.lock';
+
+// from: what the main engine's worker loaded (the compiled program is shared, not compiled again), for a second engine.
+async function boot(cfg, from) {
+  const second = !!from;
   const mem = memfs((line) => say({ log: line }));
   self.fs = mem.fs;
   say({ status: 'Checking the files' });
-  const [common, set, engine] = await Promise.all(['data/common.json', 'data/' + cfg.Set + '.json', 'engine.json'].map(load.json));
-  load.expect(common.size + set.size + engine.size);
-  await bundle(mem, common);
+  const [common, set, engine] = from ? from.lists : await Promise.all(['data/common.json', 'data/' + cfg.Set + '.json', 'engine.json'].map(load.json));
+  load.expect(common.size + set.size + (second ? 0 : engine.size));
+  await bundle(mem, common, second && tables);
   await bundle(mem, set);
   mem.mkdirs('/data');
   mem.mkdirs('/tmp');
 
+  cfg.Build = [common, set, engine].flatMap((m) => m.parts.map((p) => p.h)).join(' ');
   self.gorgeConfig = JSON.stringify(cfg);
   self.gorgeStatus = (s) => say({ status: s });
   self.gorgeFail = (s) => say({ fail: s });
-  self.gorgeReady = () => say({ ready: true });
+  self.gorgeReady = () => { if (second) { listen(); mem.drop(() => true); } say({ ready: true }); };
+  self.gorgeSecondOff = (why) => say({ secondOff: why });
   self.gorgeSave = (seed, intents) => say({ save: { seed, intents } });
   self.gorgeResume = (seed) => {
     const r = resume;
@@ -56,14 +74,20 @@ async function boot(cfg) {
   let kern;
   go.importObject.kern = {};
   for (const f of ['gemmNT', 'gemmNN', 'wsize', 'insize', 'bufsize', 'rowsize', 'fwd', 'fwdrows']) go.importObject.kern[f] = (...a) => kern[f](...a);
-  const wasm = await load.whole(engine, '');
-  const kwasm = await load.bytes('kern.wasm');
-  say({ status: 'Compiling the engine (up to a minute)' });
-  const { instance } = await WebAssembly.instantiate(wasm, go.importObject);
+  if (!second) {
+    const kwasm = await load.bytes('kern.wasm');
+    const compile = async () => { // in a function of its own: the 100 MB it reads are not kept
+      const wasm = await load.whole(engine, '');
+      say({ status: 'Compiling the engine (up to a minute)' });
+      return WebAssembly.compile(wasm);
+    };
+    from = shared = { lists: [common, set, engine], program: await compile(), kern: await WebAssembly.compile(kwasm) };
+  }
+  const instance = await WebAssembly.instantiate(from.program, go.importObject);
   const memory = instance.exports.mem;
   self.gorgeBenchLine = (s) => say({ bench: s });
   const env = { memory, expf: (x) => Math.fround(Math.exp(x)), tanh: Math.tanh };
-  kern = (await WebAssembly.instantiate(kwasm, { env })).instance.exports;
+  kern = (await WebAssembly.instantiate(from.kern, { env })).exports;
   self.gorgeKern = kern; // the program moves the module's stack into its own memory as it starts
   say({ status: 'Starting the engine' });
   await go.run(instance);
@@ -78,7 +102,10 @@ addEventListener('unhandledrejection', (e) => say({ fail: 'engine error: ' + ((e
 onmessage = (e) => {
   const d = e.data;
   if (d.resume) resume = d.resume;
-  else if (d.boot) boot(d.boot).catch((x) => say({ fail: String((x && x.stack) || x) }));
+  else if (d.boot) { link = d.link; boot(d.boot, d.from).catch((x) => say({ fail: String((x && x.stack) || x) })); }
+  else if (d.share !== undefined) { if (d.share) say({ shared }); shared = null; }
+  else if (d.link) { link = d.link; listen(); }
+  else if (d.gone) self.gorgeLinkIn(null);
   else if (d.bench) self.gorgeBench();
   else if (d.abort !== undefined) self.gorgeAbort && self.gorgeAbort(d.abort);
   else self.gorgeRequest(d.id, d.method, d.path, d.headers, d.body);

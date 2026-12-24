@@ -11,6 +11,7 @@ function memfs(print) {
   const base = (p) => p.slice(p.lastIndexOf('/') + 1);
   const mkdirs = (p) => { if (dirs.has(p)) return; mkdirs(parent(p)); dirs.set(p, new Set()); dirs.get(parent(p)).add(base(p)); };
   const put = (p, data) => { mkdirs(parent(p)); files.set(p, { data, size: data.length, mtime: Date.now() }); dirs.get(parent(p)).add(base(p)); };
+  const drop = (gone) => { for (const p of [...files.keys()]) if (gone(p)) { files.delete(p); dirs.get(parent(p)).delete(base(p)); } };
   const stat = (p) => {
     const f = files.get(p), d = dirs.has(p);
     if (!f && !d) return null;
@@ -75,5 +76,5 @@ function memfs(print) {
   };
   for (const k of ['chmod', 'fchmod', 'chown', 'fchown', 'lchown', 'utimes']) fs[k] = (...a) => a[a.length - 1](null);
   for (const k of ['readlink', 'link', 'symlink']) fs[k] = (...a) => a[a.length - 1](err('ENOSYS'));
-  return { fs, put, mkdirs, files };
+  return { fs, put, mkdirs, drop };
 }

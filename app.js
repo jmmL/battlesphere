@@ -12,7 +12,7 @@
     document.head.append(m);
   }
 
-  const settings = Object.assign({ set: 'fdn', limit: 0 }, JSON.parse(localStorage.getItem('webapp.settings') || '{}'));
+  const settings = Object.assign({ set: 'fdn', limit: 0, second: 'off' }, JSON.parse(localStorage.getItem('webapp.settings') || '{}'));
   const save = () => localStorage.setItem('webapp.settings', JSON.stringify(settings));
   const t0 = performance.now();
   const lines = [];
@@ -36,7 +36,7 @@
   let nextID = 1;
   const bootConfig = () => {
     const q = new URLSearchParams(search);
-    return { Set: settings.set, TimeLimitMs: settings.limit * 1000, Check: q.has('check'), Trace: q.has('trace'), NoYield: q.has('noyield') };
+    return { Set: settings.set, TimeLimitMs: settings.limit * 1000, Check: q.has('check'), Trace: q.has('trace'), NoYield: q.has('noyield'), Moves: +q.get('moves') || 0 };
   };
   const boot = async () => {
     // Card images are served by the service worker, so wait until it controls the page.
@@ -63,13 +63,77 @@
       if (d.progress !== undefined) { last = d.progress; splash(d.progress); }
       else if (d.status) { last = d.status; log(d.status); splash(d.status); }
       else if (d.log !== undefined) log(d.log);
-      else if (d.ready) { isReady = true; log('ready'); ready(); offerGame(); }
+      else if (d.ready) { isReady = true; log('ready'); ready(); offerGame(); wantSecond(); }
       else if (d.save) keep(d.save);
+      else if (d.shared) startSecond(d.shared);
+      else if (d.secondOff) endSecond('ended: ' + d.secondOff);
       else if (d.bench !== undefined) benchSays(d.bench);
       else if (d.fail) fail(d.fail);
       else calls.get(d.id)?.(d.kind, d.v);
     };
     worker.postMessage({ boot: bootConfig() });
+  };
+  // ---- the second engine: another copy of the program on another core, playing half of each search's imagined games ----
+  // The bot never needs it. A phone short of memory closes the whole page without a word, so a mark says that the page
+  // is in view with two engines; if the next start finds the mark, the page was closed that way, and one engine is used
+  // from then on (the settings panel can turn the second on again).
+  const MARK = 'webapp.second';
+  let second, secondDone, ended = false, letGo = () => {};
+  const secondUp = new Promise((r) => { secondDone = r; }); // settled once it is up, or will not be
+  const mark = () => { if (second && document.visibilityState === 'visible') localStorage.setItem(MARK, '1'); else localStorage.removeItem(MARK); };
+  document.addEventListener('visibilitychange', () => second && mark());
+  addEventListener('pagehide', () => { if (second) localStorage.removeItem(MARK); });
+  addEventListener('pageshow', () => second && mark());
+  const endSecond = (why) => {
+    if (ended) return;
+    ended = true;
+    if (second) { second.terminate(); second = null; worker.postMessage({ gone: true }); localStorage.removeItem(MARK); }
+    else worker.postMessage({ share: false });
+    letGo();
+    log('second engine: ' + why);
+    secondDone();
+  };
+  // One page at a time has a second engine: free is called with whether this one may.
+  const claimSecond = (free) => {
+    if (!navigator.locks) return free(true);
+    navigator.locks.request('webapp.second', { ifAvailable: true }, (lock) => {
+      const held = lock && new Promise((r) => { letGo = r; });
+      free(!!lock);
+      return held;
+    }).catch((e) => log('second engine: ' + e.message));
+  };
+  const wantSecond = () => {
+    const q = new URLSearchParams(search);
+    if (q.has('copies') || (q.get('engines') || (settings.second === 'on' ? '2' : '1')) === '1') return endSecond('not wanted');
+    claimSecond((mine) => {
+      if (!mine) return endSecond('another tab has one');
+      if (localStorage.getItem(MARK)) {
+        localStorage.removeItem(MARK);
+        if (!q.has('engines')) {
+          settings.second = 'off';
+          save();
+          return endSecond('the page was closed while it ran, probably for lack of memory: one engine from now on (settings)');
+        }
+      }
+      worker.postMessage({ share: true });
+    });
+  };
+  const startSecond = (shared) => {
+    if (ended) return;
+    try {
+      const { port1, port2 } = new MessageChannel();
+      second = new Worker(BASE + '/worker.js');
+      mark();
+      second.onerror = (e) => endSecond('stopped: ' + (e.message || 'its script did not load'));
+      second.onmessage = ({ data: d }) => {
+        if (d.fail) endSecond('stopped: ' + d.fail);
+        else if (d.log !== undefined) log('second engine: ' + d.log);
+        else if (d.ready) { worker.postMessage({ link: port1 }, [port1]); secondDone(); }
+      };
+      second.postMessage({ boot: Object.assign(bootConfig(), { Helper: true }), from: shared, link: port2 }, [port2]);
+    } catch (e) {
+      endSecond('did not start: ' + e.message);
+    }
   };
   const report = () => [navigator.userAgent, 'cores ' + navigator.hardwareConcurrency, 'settings ' + JSON.stringify(settings), '--- log ---', ...lines].join('\n');
 
@@ -90,6 +154,8 @@
   });
   const speedTest = async (show) => {
     await started;
+    show('starting the second engine');
+    await Promise.race([secondUp, new Promise((r) => setTimeout(r, 90000))]);
     log('speed test started');
     await new Promise((done) => {
       benchSays = (s) => { if (s === null) return done(); log(s); show(s); };
@@ -157,7 +223,16 @@
     s.onerror = () => fail('the game screen did not load');
     if (document.body) document.head.append(s); else addEventListener('DOMContentLoaded', () => document.head.append(s));
   };
-  const fail = (why) => { log('failed: ' + why); splash('Something went wrong: ' + why); failed(new Error(why)); };
+  const fail = (why, engine) => {
+    log('failed: ' + why);
+    if (engine && second && !ended) { // it may be the second engine's memory that the first one lacked
+      settings.second = 'off';
+      save();
+      log('second engine: off from now on (settings)');
+    }
+    if (engine) endSecond('ended with the first');
+    splash('Something went wrong: ' + why); failed(new Error(why));
+  };
 
   // ---- the game in progress ----
   // iOS closes pages in the background, and the game server with them. The page keeps how the game was made and every
@@ -526,7 +601,9 @@
     const panel = el('div', { id: 'wa-panel', hidden: true },
       select('Cards', [['fdn', 'Foundations'], ['mh3', 'Modern Horizons 3']], settings.set, (v) => { settings.set = v; save(); location.assign(BASE + '/'); }),
       select('Bot time limit per move', [['0', 'none (full strength)'], ['10', '10 seconds'], ['20', '20 seconds'], ['5', '5 seconds']], String(settings.limit), (v) => { settings.limit = +v; save(); location.assign(BASE + '/'); }),
-      el('p', { className: 'wa-note', textContent: 'A time limit makes the bot weaker by an amount not yet measured. Changing either setting ends the current game.' }),
+      select('Second engine', [['on', 'on (faster)'], ['off', 'off (less memory)']], settings.second, (v) => { settings.second = v; save(); location.assign(BASE + '/'); }),
+      el('p', { className: 'wa-note', textContent: 'The second engine uses another core for the same moves. It turns itself off if the page runs out of memory.' }),
+      el('p', { className: 'wa-note', textContent: 'A time limit makes the bot weaker by an amount not yet measured. Changing a setting reloads the app; changing the first two ends the current game.' }),
       dl, test, got, copy, text,
       el('p', { className: 'wa-note', textContent: 'Unofficial fan content, not approved or endorsed by Wizards of the Coast. Card images and text come from Scryfall. Portions of the materials used are property of Wizards of the Coast.' }));
     const gear = el('button', { id: 'wa-gear', textContent: '⚙', ariaLabel: 'App settings' });
