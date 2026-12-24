@@ -1,0 +1,6 @@
+The card definitions in data/common are compiled from Forge's card scripts, licensed GPL-3.0
+(LICENSE-cards-GPL-3.0.txt). Source: https://github.com/adams-shaun/forge.git at commit 5bc5851a54a0fbbbf7f1a38b48d8ff9b7714ddb2,
+folders forge-gui/res/cardsfolder, forge-gui/res/tokenscripts.
+
+Decks and opponents' likely cards derive from 17Lands public data (https://www.17lands.com), CC BY 4.0.
+Unofficial fan content, not approved or endorsed by Wizards of the Coast.

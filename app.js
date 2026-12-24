@@ -1,0 +1,425 @@
+// The page's side of the web app. It runs before the game screen's own script: it starts the engine worker, carries
+// the screen's requests to it (fetch and EventSource never leave the device), answers card lookups from the phone's
+// copy of Scryfall's records, and draws the loading screen and the settings panel.
+'use strict';
+(() => {
+  const BASE = new URL('.', document.currentScript.src).pathname.replace(/\/$/, '');
+  for (const [name, content] of [['gorge-base', BASE], ['gorge-cards', BASE]]) {
+    const m = document.createElement('meta');
+    m.name = name;
+    m.content = content;
+    document.head.append(m);
+  }
+
+  const settings = Object.assign({ set: 'fdn', limit: 0 }, JSON.parse(localStorage.getItem('webapp.settings') || '{}'));
+  const save = () => localStorage.setItem('webapp.settings', JSON.stringify(settings));
+  const t0 = performance.now();
+  const lines = [];
+  const log = (s) => {
+    lines.push(((performance.now() - t0) / 1000).toFixed(2) + ' ' + s);
+    if (lines.length > 4000) lines.splice(0, 1000);
+  };
+  addEventListener('error', (e) => log('page error: ' + e.message));
+  addEventListener('unhandledrejection', (e) => log('page error: ' + e.reason));
+  const realFetch = self.fetch.bind(self);
+  const el = (tag, props, ...kids) => {
+    const n = Object.assign(document.createElement(tag), props);
+    n.append(...kids);
+    return n;
+  };
+
+  // ---- the engine worker ----
+  let worker, ready, failed;
+  const started = new Promise((res, rej) => { ready = res; failed = rej; });
+  const calls = new Map();
+  let nextID = 1;
+  const boot = async () => {
+    // Card images are served by the service worker, so wait until it controls the page.
+    if (navigator.serviceWorker) {
+      await navigator.serviceWorker.register(BASE + '/sw.js', { scope: BASE + '/' });
+      if (!navigator.serviceWorker.controller) await new Promise((r) => navigator.serviceWorker.addEventListener('controllerchange', r, { once: true }));
+    }
+    worker = new Worker(BASE + '/worker.js');
+    worker.onerror = (e) => fail('the engine stopped: ' + e.message);
+    worker.onmessage = (e) => {
+      const d = e.data;
+      if (d.log !== undefined) log(d.log);
+      else if (d.status) { log(d.status); splash(d.status); }
+      else if (d.ready) { log('ready'); ready(); offerGame(); }
+      else if (d.save) keep(d.save);
+      else if (d.fail) fail(d.fail);
+      else calls.get(d.id)?.(d.kind, d.v);
+    };
+    worker.postMessage({ boot: { Set: settings.set, TimeLimitMs: settings.limit * 1000 } });
+  };
+  const screen = () => {
+    const s = el('script', { type: 'module', src: BASE + '/' + document.querySelector('meta[name="webapp-screen"]').content });
+    s.onload = () => splash(null);
+    s.onerror = () => fail('the game screen did not load');
+    if (document.body) document.head.append(s); else addEventListener('DOMContentLoaded', () => document.head.append(s));
+  };
+  const fail = (why) => { log('failed: ' + why); splash('Something went wrong: ' + why); failed(new Error(why)); };
+
+  // ---- the game in progress ----
+  // iOS closes pages in the background, and the game server with them. The page keeps how the game was made and every
+  // answered decision; the same request and seed make the same game, and the decisions are played into it again.
+  const GAME = 'webapp.game';
+  const saved = () => JSON.parse(localStorage.getItem(GAME) || 'null');
+  const moves = new Map(); // seed -> the latest decisions, which can arrive before the reply that names the seed
+  let current = null;
+  const store = (g) => { try { localStorage.setItem(GAME, JSON.stringify(g)); } catch (e) { log('not saved: ' + e.message); } };
+  const keep = ({ seed, intents }) => {
+    moves.set(seed, intents);
+    if (current?.seed !== seed) return;
+    if (intents) store(Object.assign(current, { intents }));
+    else { localStorage.removeItem(GAME); current = null; }
+  };
+  // The seed is read and written as text: it does not fit a JavaScript number.
+  const created = (body, reply) => {
+    const seed = /"seed":\s*(\d+)/.exec(reply)?.[1];
+    if (!seed) return;
+    const request = body.replace(/"seed":\s*\d+\s*,?/, '').replace(/^\s*\{/, '{"seed":' + seed + ',').replace(/,\s*\}$/, '}');
+    current = { set: settings.set, seed, body: request, intents: moves.get(seed) || '' };
+    store(current);
+  };
+  const call = (method, path, body) => new Promise((resolve, reject) => {
+    let status, text = '';
+    const dec = new TextDecoder();
+    send(method, path, { 'Content-Type': 'application/json' }, body, (kind, v) => {
+      if (kind === 'head') status = JSON.parse(v).status;
+      else if (kind === 'chunk') text += dec.decode(v, { stream: true });
+      else if (v || status >= 400) reject(new Error(v || status + ' ' + text));
+      else resolve(text);
+    });
+  });
+  const offerGame = () => {
+    const g = saved();
+    const home = () => { history.replaceState(null, '', BASE + '/'); screen(); };
+    // An address inside an earlier game names a table that no longer exists.
+    if (!g || g.set !== settings.set || !g.intents) return location.pathname.startsWith(BASE + '/t/') ? home() : screen();
+    const done = (fn) => () => { ask.remove(); fn(); };
+    const ask = el('div', { id: 'wa-resume' },
+      el('p', { textContent: 'You have a game in progress.' }),
+      el('button', { textContent: 'Resume it', onclick: done(async () => {
+        splash('Replaying your game');
+        try {
+          current = g;
+          worker.postMessage({ resume: { seed: g.seed, intents: g.intents } });
+          const join = JSON.parse(await call('POST', '/api/games', g.body)).join;
+          history.replaceState(null, '', BASE + join);
+          log('resumed');
+          screen();
+        } catch (e) {
+          log('resume failed: ' + e.message);
+          localStorage.removeItem(GAME);
+          current = null;
+          home();
+        }
+      }) }),
+      el('button', { textContent: 'Discard it', onclick: done(() => { localStorage.removeItem(GAME); home(); }) }));
+    const show = () => { splash(null); document.body.append(ask); };
+    if (document.body) show(); else addEventListener('DOMContentLoaded', show);
+  };
+
+  // send carries one request to the game server; on(kind, value) receives its reply.
+  const send = (method, path, headers, body, on) => {
+    const id = nextID++;
+    calls.set(id, (kind, v) => { if (kind === 'end') calls.delete(id); on(kind, v); });
+    started.then(() => worker.postMessage({ id, method, path, headers: JSON.stringify(headers), body }));
+    return () => { calls.delete(id); worker?.postMessage({ abort: id }); };
+  };
+
+  const engineFetch = (req, path) => req.text().then((body) => new Promise((resolve, reject) => {
+    let out, stop, done = false;
+    const stream = new ReadableStream({ start(c) { out = c; }, cancel() { done = true; stop(); } });
+    stop = send(req.method, path, Object.fromEntries(req.headers), body, (kind, v) => {
+      if (done) return;
+      if (kind === 'head') {
+        const h = JSON.parse(v);
+        if (h.status >= 400 || req.method !== 'GET') log(req.method + ' ' + path.split('?')[0] + ' ' + h.status);
+        if (req.method === 'POST' && path === '/api/games' && h.status < 300) {
+          const [mine, theirs] = stream.tee();
+          new Response(mine).text().then((t) => created(body, t));
+          return resolve(new Response(theirs, { status: h.status, headers: h.headers }));
+        }
+        resolve(new Response([101, 204, 205, 304].includes(h.status) ? null : stream, { status: h.status, headers: h.headers }));
+      } else if (kind === 'chunk') out.enqueue(v);
+      else {
+        done = true;
+        if (v) { reject(new TypeError(v)); out.error(new TypeError(v)); } else out.close();
+      }
+    });
+    req.signal.addEventListener('abort', () => {
+      if (done) return;
+      done = true;
+      stop();
+      const e = new DOMException('aborted', 'AbortError');
+      reject(e);
+      out.error(e);
+    });
+  }));
+
+  // (reseating is declared with the EventSource below; no request is made before this file has run.)
+  self.fetch = (input, init) => {
+    const req = new Request(input, init);
+    const u = new URL(req.url);
+    if (u.origin === location.origin && u.pathname.startsWith(BASE + '/')) {
+      const p = u.pathname.slice(BASE.length);
+      // While the stream reopens under a seat token, subscribes name the old session; the new one resubscribes.
+      if (p === '/api/subscribe' && reseating) return Promise.resolve(new Response(null, { status: 204 }));
+      if (p === '/art/named') return cards.art(u.searchParams.get('exact'));
+      if (p === '/art/token') return cards.tokenArt(u.searchParams);
+      if (p === '/cards/named') return cards.text(u.searchParams.get('exact'));
+      if (p.startsWith('/api/') || p === '/healthz') return engineFetch(req, p + u.search);
+    }
+    return realFetch(req);
+  };
+
+  // EventSource, for the server's one event stream.
+  const RealEventSource = self.EventSource;
+  let reseating = false;
+  self.EventSource = class extends EventTarget {
+    constructor(url) {
+      const u = new URL(url, location.href);
+      if (!u.pathname.startsWith(BASE + '/api/')) return new RealEventSource(url);
+      super();
+      this.path = u.pathname.slice(BASE.length) + u.search;
+      this.closed = false;
+      this.open();
+      streams.add(this);
+    }
+    open() {
+      const dec = new TextDecoder();
+      let buf = '';
+      this.stop = send('GET', this.path, { Accept: 'text/event-stream' }, '', (kind, v) => {
+        if (this.closed) return;
+        if (kind === 'chunk') {
+          buf += dec.decode(v, { stream: true });
+          const blocks = buf.split('\n\n');
+          buf = blocks.pop();
+          for (const b of blocks) {
+            let type = 'message';
+            const data = [];
+            for (const line of b.split('\n')) {
+              if (line.startsWith('event:')) type = line.slice(6).trim();
+              else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
+            }
+            if (type === 'hello') reseating = false;
+            if (data.length) this.dispatchEvent(new MessageEvent(type, { data: data.join('\n') }));
+          }
+        } else if (kind === 'end') {
+          this.dispatchEvent(new Event('error'));
+          setTimeout(() => this.closed || this.open(), 1000);
+        }
+      });
+    }
+    close() { this.closed = true; this.stop(); streams.delete(this); }
+    // A seated player's stream names the seat's token. Joining a game does not reload the page, so the stream is
+    // reopened under the new token; the screen sees a new hello and subscribes again.
+    reseat(token) {
+      const u = new URL(this.path, location.origin);
+      if (u.searchParams.get('token') === token) return;
+      u.searchParams.set('token', token);
+      this.path = u.pathname + u.search;
+      this.stop();
+      reseating = true;
+      this.open();
+    }
+  };
+  const streams = new Set();
+  const push = history.pushState.bind(history);
+  history.pushState = (state, title, url) => {
+    push(state, title, url);
+    const token = new URLSearchParams(location.search).get('token');
+    if (token) for (const es of streams) es.reseat(token);
+  };
+
+  // ---- card records and images (Scryfall) ----
+  const cards = (() => {
+    const API = 'https://api.scryfall.com';
+    const dbp = new Promise((res, rej) => {
+      const r = indexedDB.open('webapp', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('cards');
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    const db = async (mode, fn) => {
+      const t = (await dbp).transaction('cards', mode);
+      const r = fn(t.objectStore('cards'));
+      return new Promise((res, rej) => { t.oncomplete = () => res(r.result); t.onerror = () => rej(t.error); });
+    };
+    // Scryfall's limit for these lookups is two a second; every call goes through this queue.
+    let queue = Promise.resolve();
+    const api = (url, init) => {
+      const p = queue.then(async () => {
+        const r = await realFetch(url, init);
+        if (r.status === 429) await new Promise((z) => setTimeout(z, 30000));
+        return r;
+      });
+      queue = p.catch(() => {}).then(() => new Promise((z) => setTimeout(z, 550)));
+      return p;
+    };
+    const slim = (c) => {
+      const pick = (f) => ({ name: f.name, mana_cost: f.mana_cost, type_line: f.type_line, oracle_text: f.oracle_text, power: f.power, toughness: f.toughness, artist: f.artist, image_uris: f.image_uris && { normal: f.image_uris.normal, art_crop: f.image_uris.art_crop } });
+      return Object.assign(pick(c), { card_faces: c.card_faces?.map(pick) });
+    };
+    const matches = (c, name) => c.name === name || c.card_faces?.some((f) => f.name === name);
+
+    // Names asked for close together are looked up in one request (75 at most).
+    let want = new Map(), timer;
+    const flush = async () => {
+      const batch = [...want].slice(0, 75);
+      for (const [n] of batch) want.delete(n);
+      if (want.size) timer = setTimeout(flush, 0); else timer = 0;
+      try {
+        const r = await api(API + '/cards/collection', { method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify({ identifiers: batch.map(([n]) => ({ name: n })) }) });
+        if (!r.ok) throw new Error('Scryfall ' + r.status);
+        const found = (await r.json()).data.map(slim);
+        for (const [name, w] of batch) {
+          const c = found.find((x) => matches(x, name)) || null;
+          if (c) await db('readwrite', (s) => s.put(c, name));
+          w.res(c);
+        }
+      } catch (e) {
+        log('card lookup: ' + e.message);
+        for (const [, w] of batch) w.rej(e);
+      }
+    };
+    const record = async (name) => {
+      const hit = await db('readonly', (s) => s.get(name));
+      if (hit) return hit;
+      let w = want.get(name);
+      if (!w) {
+        w = {};
+        w.p = new Promise((res, rej) => Object.assign(w, { res, rej }));
+        want.set(name, w);
+        timer ||= setTimeout(flush, 100);
+      }
+      return w.p;
+    };
+    const token = async (q) => {
+      const name = (q.get('exact') || '').replace(/ Token$/, ''), pt = q.get('ppt') || q.get('pt') || '';
+      const key = 'token ' + name + ' ' + pt;
+      const hit = await db('readonly', (s) => s.get(key));
+      if (hit) return hit;
+      const r = await api(API + '/cards/search?q=' + encodeURIComponent('!"' + name + '" is:token'), { headers: { Accept: 'application/json' } });
+      if (r.status === 404) return null;
+      if (!r.ok) throw new Error('Scryfall ' + r.status);
+      const all = (await r.json()).data;
+      const c = slim(all.find((x) => x.power + '/' + x.toughness === pt) || all[0]);
+      await db('readwrite', (s) => s.put(c, key));
+      return c;
+    };
+
+    const json = (v) => new Response(JSON.stringify(v), { headers: { 'Content-Type': 'application/json' } });
+    const none = (status) => new Response('', { status });
+    const local = (u) => u && '/art/img/' + encodeURIComponent(u);
+    // A picture is named to the screen only once the phone holds it; otherwise the screen draws its own text card (a
+    // failure is not remembered, so it asks again later).
+    const images = async (c, name) => {
+      const face = c.card_faces?.find((f) => f.name === name);
+      const i = c.image_uris || face?.image_uris || c.card_faces?.[0]?.image_uris;
+      if (!i) return none(404);
+      const got = await Promise.all([i.normal, i.art_crop].filter(Boolean).map((u) => realFetch(BASE + local(u))));
+      if (got.some((r) => !r.ok)) return none(502);
+      return json({ name, image_uris: { normal: local(i.normal), art_crop: local(i.art_crop) } });
+    };
+    const answer = async (look, give) => {
+      try {
+        const c = await look();
+        return c ? await give(c) : none(404);
+      } catch (e) {
+        return none(502);
+      }
+    };
+    return {
+      art: (name) => answer(() => record(name), (c) => images(c, name)),
+      tokenArt: (q) => answer(() => token(q), (c) => images(c, q.get('exact'))),
+      text: (name) => answer(() => record(name), (c) => {
+        const f = c.card_faces?.find((x) => x.name === name) || (c.oracle_text === undefined && c.card_faces?.[0]) || c;
+        return json({ name, mana_cost: f.mana_cost, type_line: f.type_line, oracle_text: f.oracle_text, power: f.power, toughness: f.toughness });
+      }),
+      // downloadAll fetches the records and images of every card in the lobby's decks, so games work offline.
+      async downloadAll(progress) {
+        const decks = await (await self.fetch(BASE + '/api/decks')).json();
+        const list = Array.isArray(decks) ? decks : decks.decks;
+        const names = new Set();
+        const m = await (await realFetch(BASE + '/data/' + settings.set + '-names.json')).json();
+        for (const n of m) names.add(n);
+        log('download: ' + names.size + ' cards in ' + list.length + ' decks');
+        let done = 0, missed = 0;
+        const all = [...names];
+        for (let i = 0; i < all.length; i += 6) {
+          await Promise.all(all.slice(i, i + 6).map(async (name) => {
+            try {
+              const c = await record(name);
+              const uris = c?.image_uris ? [c.image_uris] : (c?.card_faces || []).map((f) => f.image_uris).filter(Boolean);
+              if (!uris.length) missed++;
+              for (const u of uris.flatMap((x) => [x.normal, x.art_crop])) {
+                const r = await realFetch(BASE + '/art/img/' + encodeURIComponent(u));
+                if (!r.ok) throw new Error('image ' + r.status);
+              }
+            } catch (e) {
+              missed++;
+              log('download ' + name + ': ' + e.message);
+            }
+            progress(++done, all.length, missed);
+          }));
+        }
+      },
+    };
+  })();
+
+  // ---- loading screen and settings ----
+  let splashEl, pending = 'Starting';
+  const splash = (text) => {
+    pending = text;
+    if (!splashEl) return;
+    splashEl.hidden = text === null;
+    splashEl.querySelector('p').textContent = text || '';
+  };
+  const draw = () => {
+    splashEl = el('div', { id: 'wa-splash' }, el('p', {}));
+    splash(pending);
+    const select = (label, options, value, on) => {
+      const s = el('select', {}, ...options.map(([v, t]) => el('option', { value: v, textContent: t })));
+      s.value = value;
+      s.onchange = () => on(s.value);
+      return el('label', {}, label, s);
+    };
+    const got = el('p', { className: 'wa-note' });
+    const text = el('textarea', { readOnly: true, rows: 8 });
+    const report = () => [navigator.userAgent, 'cores ' + navigator.hardwareConcurrency, 'settings ' + JSON.stringify(settings), '--- log ---', ...lines].join('\n');
+    const copy = el('button', { textContent: 'Copy log' });
+    copy.onclick = async () => {
+      text.value = report();
+      try { await navigator.clipboard.writeText(text.value); copy.textContent = 'Copied'; }
+      catch (_) { text.select(); copy.textContent = 'Select the text below and copy it'; }
+    };
+    const dl = el('button', { textContent: 'Download card images for offline play' });
+    dl.onclick = async () => {
+      dl.disabled = true;
+      let lock;
+      try { lock = await navigator.wakeLock?.request('screen'); } catch (_) {}
+      try {
+        await navigator.storage?.persist?.();
+        await cards.downloadAll((n, of, missed) => { got.textContent = n + ' of ' + of + ' cards' + (missed ? ', ' + missed + ' missed (tap again later)' : ''); });
+      } catch (e) {
+        got.textContent = 'Stopped: ' + e.message;
+      }
+      dl.disabled = false;
+      lock?.release();
+    };
+    const panel = el('div', { id: 'wa-panel', hidden: true },
+      select('Cards', [['fdn', 'Foundations'], ['mh3', 'Modern Horizons 3']], settings.set, (v) => { settings.set = v; save(); location.assign(BASE + '/'); }),
+      select('Bot time limit per move', [['0', 'none (full strength)'], ['10', '10 seconds'], ['20', '20 seconds'], ['5', '5 seconds']], String(settings.limit), (v) => { settings.limit = +v; save(); location.assign(BASE + '/'); }),
+      el('p', { className: 'wa-note', textContent: 'A time limit makes the bot weaker by an amount not yet measured. Changing either setting ends the current game.' }),
+      dl, got, copy, text,
+      el('p', { className: 'wa-note', textContent: 'Unofficial fan content, not approved or endorsed by Wizards of the Coast. Card images and text come from Scryfall. Portions of the materials used are property of Wizards of the Coast.' }));
+    const gear = el('button', { id: 'wa-gear', textContent: '⚙', ariaLabel: 'App settings' });
+    gear.onclick = () => { panel.hidden = !panel.hidden; };
+    document.body.append(splashEl, panel, gear);
+  };
+  addEventListener('DOMContentLoaded', draw);
+  boot().catch((e) => fail(e.message));
+})();
