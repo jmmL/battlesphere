@@ -238,6 +238,7 @@
   // iOS closes pages in the background, and the game server with them. The page keeps how the game was made and every
   // answered decision; the same request and seed make the same game, and the decisions are played into it again.
   const GAME = 'webapp.game';
+  const RULES = 2; // which questions a person is asked; a saved game without it is from before 25 Dec 2026
   const saved = () => JSON.parse(localStorage.getItem(GAME) || 'null');
   const moves = new Map(); // seed -> the latest decisions, which can arrive before the reply that names the seed
   let current = null;
@@ -253,7 +254,7 @@
     const seed = /"seed":\s*(\d+)/.exec(reply)?.[1];
     if (!seed) return;
     const request = body.replace(/"seed":\s*\d+\s*,?/, '').replace(/^\s*\{/, '{"seed":' + seed + ',').replace(/,\s*\}$/, '}');
-    current = { set: settings.set, seed, body: request, intents: moves.get(seed) || '' };
+    current = { rules: RULES, set: settings.set, seed, body: request, intents: moves.get(seed) || '' };
     store(current);
   };
   const call = (method, path, body) => new Promise((resolve, reject) => {
@@ -273,12 +274,13 @@
     if (!g || g.set !== settings.set || !g.intents) return location.pathname.startsWith(BASE + '/t/') ? home() : screen();
     const done = (fn) => () => { ask.remove(); fn(); };
     const ask = el('div', { id: 'wa-resume' },
+      el('h1', { textContent: 'Battlesphere' }),
       el('p', { textContent: 'You have a game in progress.' }),
-      el('button', { textContent: 'Resume it', onclick: done(async () => {
+      el('button', { className: 'wa-main', textContent: 'Resume game', onclick: done(async () => {
         splash('Replaying your game');
         try {
           current = g;
-          worker.postMessage({ resume: { seed: g.seed, intents: g.intents } });
+          worker.postMessage({ resume: { seed: g.seed, intents: g.intents, legacy: g.rules !== RULES } });
           const join = JSON.parse(await call('POST', '/api/games', g.body)).join;
           history.replaceState(null, '', BASE + join);
           log('resumed');
@@ -290,7 +292,7 @@
           home();
         }
       }) }),
-      el('button', { textContent: 'Discard it', onclick: done(() => { localStorage.removeItem(GAME); home(); }) }));
+      el('button', { textContent: 'Discard it and start again', onclick: done(() => { localStorage.removeItem(GAME); home(); }) }));
     const show = () => { splash(null); document.body.append(ask); };
     if (document.body) show(); else addEventListener('DOMContentLoaded', show);
   };
@@ -553,7 +555,7 @@
     splashEl.querySelector('p').textContent = text || '';
   };
   const draw = () => {
-    splashEl = el('div', { id: 'wa-splash' }, el('p', {}));
+    splashEl = el('div', { id: 'wa-splash' }, el('h1', { textContent: 'Battlesphere' }), el('p', {}));
     splash(pending);
     const select = (label, options, value, on) => {
       const s = el('select', {}, ...options.map(([v, t]) => el('option', { value: v, textContent: t })));
@@ -562,10 +564,11 @@
       return el('label', {}, label, s);
     };
     const got = el('p', { className: 'wa-note' });
-    const text = el('textarea', { readOnly: true, rows: 8 });
+    const text = el('textarea', { readOnly: true, rows: 8, hidden: true });
     const copy = el('button', { textContent: 'Copy log' });
     copy.onclick = async () => {
       text.value = report();
+      text.hidden = false;
       try { await navigator.clipboard.writeText(text.value); copy.textContent = 'Copied'; }
       catch (_) { text.select(); copy.textContent = 'Select the text below and copy it'; }
     };
@@ -598,7 +601,9 @@
       test.disabled = false;
       lock?.release();
     };
+    const shut = el('button', { id: 'wa-shut', textContent: '✕', ariaLabel: 'Close settings', onclick: () => show(false) });
     const panel = el('div', { id: 'wa-panel', hidden: true },
+      el('header', {}, el('h2', { textContent: 'Settings' }), shut),
       select('Cards', [['fdn', 'Foundations'], ['mh3', 'Modern Horizons 3']], settings.set, (v) => { settings.set = v; save(); location.assign(BASE + '/'); }),
       select('Bot time limit per move', [['0', 'none (full strength)'], ['10', '10 seconds'], ['20', '20 seconds'], ['5', '5 seconds']], String(settings.limit), (v) => { settings.limit = +v; save(); location.assign(BASE + '/'); }),
       select('Second engine', [['on', 'on (faster)'], ['off', 'off (less memory)']], settings.second, (v) => { settings.second = v; save(); location.assign(BASE + '/'); }),
@@ -606,8 +611,12 @@
       el('p', { className: 'wa-note', textContent: 'A time limit makes the bot weaker by an amount not yet measured. Changing a setting reloads the app; changing the first two ends the current game.' }),
       dl, test, got, copy, text,
       el('p', { className: 'wa-note', textContent: 'Unofficial fan content, not approved or endorsed by Wizards of the Coast. Card images and text come from Scryfall. Portions of the materials used are property of Wizards of the Coast.' }));
-    const gear = el('button', { id: 'wa-gear', textContent: '⚙', ariaLabel: 'App settings' });
-    gear.onclick = () => { panel.hidden = !panel.hidden; };
+    const gear = el('button', { id: 'wa-gear', textContent: (settings.set === 'mh3' ? 'Modern Horizons 3' : 'Foundations') + ' ⚙', ariaLabel: 'App settings' });
+    gear.dataset.appSettings = ''; // the game's own menu finds the button by this and offers it there
+    const show = (on) => { panel.hidden = !on; };
+    gear.onclick = () => show(panel.hidden);
+    addEventListener('keydown', (e) => { if (e.key === 'Escape' && !panel.hidden) { show(false); e.stopPropagation(); } }, true);
+    addEventListener('pointerdown', (e) => { if (!panel.hidden && !panel.contains(e.target) && e.target !== gear) show(false); }, true);
     document.body.append(splashEl, panel, gear);
   };
   addEventListener('DOMContentLoaded', draw);
