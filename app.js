@@ -1,3 +1,37 @@
+// What the game screen is told about a printed card, from Scryfall's record of it: the same answer as the server's
+// (server/gorged/art.go in the engine: facts, faceFacts, asFaces); test/facts.test.js compares the two.
+'use strict';
+(() => {
+  const VERSION = 2; // of a stored record: one without it is older, and holds no loyalty, defense, colours or melded card
+  const PRINTED = ['mana_cost', 'type_line', 'oracle_text', 'power', 'toughness', 'loyalty', 'defense', 'colors'];
+  const printed = (f, colors) => Object.fromEntries(PRINTED.map((k) => [k, k === 'colors' ? f.colors || colors : f[k]]).filter(([, v]) => v?.length));
+  const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  const faceOf = (c, name) => c.card_faces?.find((f) => same(f.name, name));
+
+  // slim is the part of Scryfall's record that the phone keeps.
+  const slim = (c) => {
+    const pick = (f) => ({ name: f.name, ...printed(f), colors: f.colors, artist: f.artist, image_uris: f.image_uris && { art_crop: f.image_uris.art_crop } });
+    const melded = c.layout === 'meld' && c.all_parts?.find((p) => p.component === 'meld_result' && p.name !== c.name)?.name;
+    return { ...pick(c), card_faces: c.card_faces?.map(pick), v: VERSION, ...(melded && { melded }) };
+  };
+
+  // facts answers /cards/named for one name. melded is the record of the card this one melds into, printed on its back.
+  const facts = (c, name, melded) => {
+    const faces = melded ? [c, melded] : c.card_faces || [];
+    const out = { v: VERSION, name: c.name, ...printed(c) };
+    if (!faces.length) return out;
+    const own = faces.find((f) => same(f.name, name));
+    const face = own || faces[0];
+    // A part is read whole: the record of an adventure or split card joins both ("{2}{R} // {1}{R}").
+    const named = { v: VERSION, name: own ? own.name.trim() : c.name, ...(face.type_line || face.oracle_text ? printed(face, c.colors) : printed(c)) };
+    const each = new Map();
+    for (const f of faces) if (f.name.trim() && !each.has(f.name.trim())) each.set(f.name.trim(), { name: f.name.trim(), ...printed(f, c.colors) });
+    return each.size > 1 ? { ...named, faces: [...each.values()] } : named;
+  };
+
+  const api = { VERSION, slim, facts, faceOf };
+  if (typeof module !== 'undefined') module.exports = api; else self.webappFacts = api;
+})();
 // The page's side of the web app. It runs before the game screen's own script: it starts the engine worker, carries
 // the screen's requests to it (fetch and EventSource never leave the device), answers card lookups from the phone's
 // copy of Scryfall's records, and draws the loading screen and the settings panel.
@@ -5,7 +39,7 @@
 (() => {
   const BASE = new URL('.', document.currentScript.src).pathname.replace(/\/$/, '');
   const search = location.search; // read now: the screen rewrites the address
-  for (const [name, content] of [['gorge-base', BASE], ['gorge-cards', BASE]]) {
+  for (const [name, content] of [['gorge-base', BASE], ['gorge-cards', BASE], ['gorge-in-page', '']]) {
     const m = document.createElement('meta');
     m.name = name;
     m.content = content;
@@ -279,6 +313,8 @@
       el('button', { className: 'wa-main', textContent: 'Resume game', onclick: done(async () => {
         splash('Replaying your game');
         try {
+          // There is one bot for a card set, and it may have been replaced since: the server's own is meant.
+          g.body = g.body.replace(/"bot_policy":\s*"[^"]*"\s*,?/, '').replace(/,\s*\}$/, '}');
           current = g;
           worker.postMessage({ resume: { seed: g.seed, intents: g.intents, legacy: g.rules !== RULES } });
           const join = JSON.parse(await call('POST', '/api/games', g.body)).join;
@@ -422,7 +458,7 @@
     const db = async (mode, fn) => {
       const t = (await dbp).transaction('cards', mode);
       const r = fn(t.objectStore('cards'));
-      return new Promise((res, rej) => { t.oncomplete = () => res(r.result); t.onerror = () => rej(t.error); });
+      return new Promise((res, rej) => { t.oncomplete = () => res(r?.result); t.onerror = t.onabort = () => rej(t.error); });
     };
     // Scryfall's limit for these lookups is two a second; every call goes through this queue.
     let queue = Promise.resolve();
@@ -435,11 +471,8 @@
       queue = p.catch(() => {}).then(() => new Promise((z) => setTimeout(z, 550)));
       return p;
     };
-    const slim = (c) => {
-      const pick = (f) => ({ name: f.name, mana_cost: f.mana_cost, type_line: f.type_line, oracle_text: f.oracle_text, power: f.power, toughness: f.toughness, artist: f.artist, image_uris: f.image_uris && { normal: f.image_uris.normal, art_crop: f.image_uris.art_crop } });
-      return Object.assign(pick(c), { card_faces: c.card_faces?.map(pick) });
-    };
-    const matches = (c, name) => c.name === name || c.card_faces?.some((f) => f.name === name);
+    const { VERSION, slim, facts, faceOf } = self.webappFacts;
+    const matches = (c, name) => c.name === name || !!faceOf(c, name);
 
     // Names asked for close together are looked up in one request (75 at most).
     let want = new Map(), timer;
@@ -448,12 +481,16 @@
       for (const [n] of batch) want.delete(n);
       if (want.size) timer = setTimeout(flush, 0); else timer = 0;
       try {
-        const r = await api(API + '/cards/collection', { method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify({ identifiers: batch.map(([n]) => ({ name: n })) }) });
+        const r = await api(API + '/cards/collection', { method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify({ identifiers: batch.map(([n]) => ({ name: n.split(' // ')[0] })) }) });
         if (!r.ok) throw new Error('Scryfall ' + r.status);
         const found = (await r.json()).data.map(slim);
         for (const [name, w] of batch) {
-          const c = found.find((x) => matches(x, name)) || null;
-          if (c) await db('readwrite', (s) => s.put(c, name));
+          const c = found.find((x) => x.name === name) || found.find((x) => matches(x, name)) || null;
+          if (c) await db('readwrite', (s) => {
+            s.put(c, name);
+            // Its other parts too: a card can turn over, or its adventure be cast, while the phone is offline.
+            for (const f of c.card_faces || []) if (f.name !== name) s.get(f.name).onsuccess = (e) => { if (!(e.target.result?.v >= VERSION)) s.put(c, f.name); };
+          });
           w.res(c);
         }
       } catch (e) {
@@ -461,9 +498,16 @@
         for (const [, w] of batch) w.rej(e);
       }
     };
-    const record = async (name) => {
-      const hit = await db('readonly', (s) => s.get(name));
-      if (hit) return hit;
+    // A record that an earlier version of the app stored is asked for again. It serves without a connection, and when
+    // the answer takes longer than wait.
+    const record = async (name, wait) => {
+      const hit = await stored(name);
+      if (hit?.v >= VERSION) return hit;
+      const slow = new Promise((r) => { if (hit && wait) setTimeout(r, wait, hit); });
+      try { return await Promise.race([ask(name), slow]) || hit; } catch (e) { if (hit) return hit; throw e; }
+    };
+    const stored = (name) => db('readonly', (s) => s.get(name));
+    const ask = (name) => {
       let w = want.get(name);
       if (!w) {
         w = {};
@@ -487,18 +531,17 @@
       return c;
     };
 
-    const json = (v) => new Response(JSON.stringify(v), { headers: { 'Content-Type': 'application/json' } });
+    const json = (v, headers) => new Response(JSON.stringify(v), { headers: { 'Content-Type': 'application/json', ...headers } });
     const none = (status) => new Response('', { status });
     const local = (u) => u && '/art/img/' + encodeURIComponent(u);
     // A picture is named to the screen only once the phone holds it; otherwise the screen draws its own text card (a
     // failure is not remembered, so it asks again later).
     const images = async (c, name) => {
-      const face = c.card_faces?.find((f) => f.name === name);
+      const face = faceOf(c, name);
       const i = c.image_uris || face?.image_uris || c.card_faces?.[0]?.image_uris;
-      if (!i) return none(404);
-      const got = await Promise.all([i.normal, i.art_crop].filter(Boolean).map((u) => realFetch(BASE + local(u))));
-      if (got.some((r) => !r.ok)) return none(502);
-      return json({ name, image_uris: { normal: local(i.normal), art_crop: local(i.art_crop) } });
+      if (!i?.art_crop) return none(404);
+      if (!(await realFetch(BASE + local(i.art_crop))).ok) return none(502);
+      return json({ name, image_uris: { art_crop: local(i.art_crop) } });
     };
     const answer = async (look, give) => {
       try {
@@ -509,11 +552,13 @@
       }
     };
     return {
-      art: (name) => answer(() => record(name), (c) => images(c, name)),
+      art: (name) => answer(async () => await stored(name) || record(name), // any version of a record has the picture
+        (c) => images(c, name)),
       tokenArt: (q) => answer(() => token(q), (c) => images(c, q.get('exact'))),
-      text: (name) => answer(() => record(name), (c) => {
-        const f = c.card_faces?.find((x) => x.name === name) || (c.oracle_text === undefined && c.card_faces?.[0]) || c;
-        return json({ name, mana_cost: f.mana_cost, type_line: f.type_line, oracle_text: f.oracle_text, power: f.power, toughness: f.toughness });
+      text: (name) => answer(() => record(name, 2000), async (c) => {
+        const melded = c.melded && await record(c.melded, 2000).catch(() => null);
+        const whole = c.v >= VERSION && (!c.melded || melded?.v >= VERSION);
+        return json(facts(c, name, melded), whole ? {} : { 'X-Gorge-Stale': '1' }); // shown now, asked for again later
       }),
       // downloadAll fetches the records and images of every card in the lobby's decks, so games work offline.
       async downloadAll(progress) {
@@ -529,9 +574,10 @@
           await Promise.all(all.slice(i, i + 6).map(async (name) => {
             try {
               const c = await record(name);
+              if (c?.melded && !all.includes(c.melded)) all.push(c.melded);
               const uris = c?.image_uris ? [c.image_uris] : (c?.card_faces || []).map((f) => f.image_uris).filter(Boolean);
               if (!uris.length) missed++;
-              for (const u of uris.flatMap((x) => [x.normal, x.art_crop])) {
+              for (const u of uris.map((x) => x.art_crop).filter(Boolean)) {
                 const r = await realFetch(BASE + '/art/img/' + encodeURIComponent(u));
                 if (!r.ok) throw new Error('image ' + r.status);
               }
