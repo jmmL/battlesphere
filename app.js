@@ -68,9 +68,12 @@
   const started = new Promise((res, rej) => { ready = res; failed = rej; });
   const calls = new Map();
   let nextID = 1;
+  let before; // whether the engines run on the decks before (DECKS); the same for both, as long as the page lives
   const bootConfig = () => {
     const q = new URLSearchParams(search);
-    return { Set: settings.set, TimeLimitMs: settings.limit * 1000, Check: q.has('check'), Trace: q.has('trace'), NoYield: q.has('noyield'), Moves: +q.get('moves') || 0 };
+    const g = saved();
+    before ??= q.has('before') || !!g && g.set === settings.set && (g.decks || 1) === DECKS[g.set] - 1;
+    return { Set: settings.set, Before: before, TimeLimitMs: settings.limit * 1000, Check: q.has('check'), Trace: q.has('trace'), NoYield: q.has('noyield'), Moves: +q.get('moves') || 0 };
   };
   const boot = async () => {
     // Card images are served by the service worker, so wait until it controls the page.
@@ -273,6 +276,9 @@
   // answered decision; the same request and seed make the same game, and the decisions are played into it again.
   const GAME = 'webapp.game';
   const RULES = 2; // which questions a person is asked; a saved game without it is from before 25 Dec 2026
+  // The lobby's decks, by card set: raised when they change, because a seed deals from the list. The server gets the list
+  // before (webapp/decks-before) when the saved game began with it. test_battlesphere.py pins these to the folders.
+  const DECKS = { fdn: 1, mh3: 2 };
   const saved = () => JSON.parse(localStorage.getItem(GAME) || 'null');
   const moves = new Map(); // seed -> the latest decisions, which can arrive before the reply that names the seed
   let current = null;
@@ -288,7 +294,7 @@
     const seed = /"seed":\s*(\d+)/.exec(reply)?.[1];
     if (!seed) return;
     const request = body.replace(/"seed":\s*\d+\s*,?/, '').replace(/^\s*\{/, '{"seed":' + seed + ',').replace(/,\s*\}$/, '}');
-    current = { rules: RULES, set: settings.set, seed, body: request, intents: moves.get(seed) || '' };
+    current = { rules: RULES, decks: DECKS[settings.set] - before, set: settings.set, seed, body: request, intents: moves.get(seed) || '' };
     store(current);
   };
   const call = (method, path, body) => new Promise((resolve, reject) => {
@@ -306,11 +312,14 @@
     const home = () => { history.replaceState(null, '', BASE + '/'); screen(); };
     // An address inside an earlier game names a table that no longer exists.
     if (!g || g.set !== settings.set || !g.intents) return location.pathname.startsWith(BASE + '/t/') ? home() : screen();
+    // Its seed deals from the lobby it was made in, so it is never replayed on another one.
+    const decks = g.decks || 1, whole = decks === DECKS[g.set] - before;
+    if (!whole && decks >= DECKS[g.set] - 1 && !new URLSearchParams(search).has('before')) return location.reload(); // another tab saved it just now
     const done = (fn) => () => { ask.remove(); fn(); };
     const ask = el('div', { id: 'wa-resume' },
       el('h1', { textContent: 'Battlesphere' }),
-      el('p', { textContent: 'You have a game in progress.' }),
-      el('button', { className: 'wa-main', textContent: 'Resume game', onclick: done(async () => {
+      el('p', { textContent: whole ? 'You have a game in progress.' : 'Your last game is from an older version and can\'t be resumed.' }),
+      whole ? el('button', { className: 'wa-main', textContent: 'Resume game', onclick: done(async () => {
         splash('Replaying your game');
         try {
           // There is one bot for a card set, and it may have been replaced since: the server's own is meant.
@@ -327,8 +336,11 @@
           current = null;
           home();
         }
-      }) }),
-      el('button', { textContent: 'Discard it and start again', onclick: done(() => { localStorage.removeItem(GAME); home(); }) }));
+      }) }) : '',
+      el('button', { textContent: whole ? 'Discard it and start again' : 'Start again', onclick: done(() => {
+        localStorage.removeItem(GAME);
+        if (before) location.assign(BASE + '/'); else home(); // with the lobby as it is now
+      }) }));
     const show = () => { splash(null); document.body.append(ask); };
     if (document.body) show(); else addEventListener('DOMContentLoaded', show);
   };
@@ -490,7 +502,7 @@
             s.put(c, name);
             // Its other parts too: a card can turn over, or its adventure be cast, while the phone is offline.
             for (const f of c.card_faces || []) if (f.name !== name) s.get(f.name).onsuccess = (e) => { if (!(e.target.result?.v >= VERSION)) s.put(c, f.name); };
-          });
+          }).catch((e) => log('card not kept: ' + e?.message));
           w.res(c);
         }
       } catch (e) {

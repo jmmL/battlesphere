@@ -15,12 +15,12 @@ const load = loader({
   },
 });
 
-// bundle mounts a data bundle, or only the files that `only` picks.
-async function bundle(mem, m, only) {
+// bundle mounts a data bundle, or only the files that `only` picks; at(path) is where a file goes, '' for nowhere.
+async function bundle(mem, m, only, at = (path) => path) {
   if (only) for (const [path, data] of await load.some(m, 'data/', only)) mem.put(path, data);
   else {
     const all = await load.whole(m, 'data/');
-    for (const [path, off, len] of m.files) mem.put(path, all.subarray(off, off + len));
+    for (const [path, off, len] of m.files) if (at(path)) mem.put(at(path), all.subarray(off, off + len));
   }
   for (const d of m.dirs) mem.mkdirs(d);
 }
@@ -45,7 +45,9 @@ async function boot(cfg, from) {
   const [common, set, engine] = from ? from.lists : await Promise.all(['data/common.json', 'data/' + cfg.Set + '.json', 'engine.json'].map(load.json));
   load.expect(common.size + set.size + (second ? 0 : engine.size));
   await bundle(mem, common, second && tables);
-  await bundle(mem, set);
+  // cfg.Before: the lobby decks as they were before the last change, for a game begun with them.
+  const [now, before] = ['/decks/', '/decks-before/'];
+  await bundle(mem, set, false, (path) => (!cfg.Before ? (path.startsWith(before) ? '' : path) : path.startsWith(now) ? '' : path.replace(before, now)));
   mem.mkdirs('/data');
   mem.mkdirs('/tmp');
 
