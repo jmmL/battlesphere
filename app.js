@@ -1,3 +1,4 @@
+self.battlesphereMade = {"engine": "bcba0ee94fe5", "bots": ["a10 (Foundations)", "K2 (Modern Horizons 3)"], "app": "864a780aea20", "nets": {"fdn": {"name": "a10 (Foundations)", "net": "b44552489923"}, "mh3": {"name": "K2 (Modern Horizons 3)", "net": "f8a592f76457"}}};
 // What the game screen is told about a printed card, from Scryfall's record of it: the same answer as the server's
 // (server/gorged/art.go in the engine: facts, faceFacts, asFaces); test/facts.test.js compares the two.
 'use strict';
@@ -31,6 +32,114 @@
 
   const api = { VERSION, slim, facts, faceOf };
   if (typeof module !== 'undefined') module.exports = api; else self.webappFacts = api;
+})();
+// The history of finished games, kept in the browser's own storage on this device. Nothing here is sent anywhere.
+// A game is a line of facts (what the History page counts) and its record: how it was made, every answer, and the events,
+// as the Mac's server writes them to data-aline/<table>/1.{json,intents,events}. A lesson is what one search for a turning
+// point found or didn't, with the positions it shows, so that it can be opened again without another search.
+'use strict';
+(() => {
+  const FORMAT = 1;
+  const rows = (text) => text.split('\n').filter(Boolean).map((l) => JSON.parse(l));
+
+  // facts reads a record. The person's seat is `me`. Seat 0 is left out of an event, as the server writes them.
+  const KIND = { turn: 9, lost: 18 }; // engine/events: a turn begins, a player has lost
+  const facts = ({ json, intents, events }) => {
+    const m = JSON.parse(json), ev = rows(events), said = rows(intents);
+    const me = Math.max(0, m.seats.findIndex((s) => s.human)), seat = (x) => x.player || 0;
+    const asked = new Set(ev.filter((e) => e.text === 'mulligan').map((e) => e.seq));
+    // Up to the hand a player keeps (choice 0): which cards then go to the bottom is asked under the same name.
+    const again = (p) => said.filter((i) => asked.has(i.seq) && seat(i) === p).findIndex((i) => !i.choices?.[0]);
+    const lost = ev.find((e) => e.kind === KIND.lost && e.text === 'conceded');
+    const first = ev.find((e) => e.kind === KIND.turn);
+    return {
+      result: m.winner === null || m.winner === undefined ? 'draw' : m.winner === me ? 'won' : 'lost',
+      conceded: !!lost && seat(lost) === me, onPlay: !!first && seat(first) === me, turns: m.turns,
+      mulligans: Math.max(0, again(me)), botMulligans: Math.max(0, again(1 - me)),
+      deck: m.seats[me].deck_id || m.seats[me].deck, botDeck: m.seats[1 - me].deck_id || m.seats[1 - me].deck, bot: m.bot_policy,
+    };
+  };
+
+  // merge adds an answer about a lesson to what is known of it: ?have=N answers hold only the better line's steps after the first N.
+  const merge = (old, answer, have) => {
+    if (answer.state !== 'found' && answer.state !== 'none') return old;
+    const l = answer.lesson;
+    if (!l) return old?.lines ? old : { state: 'none', more: !!answer.more }; // a second search does not undo what one found
+    if (!have) return { state: 'found', more: !!answer.more, lines: l };
+    if (!old?.lines || old.lines.best.length < have) return old; // steps are missing between the two
+    return { state: 'found', more: !!answer.more, lines: { ...old.lines, best: [...old.lines.best.slice(0, have), ...l.best] } };
+  };
+  // gist is a lesson in words and numbers, without its positions.
+  const gist = ({ state, more, lines }) => {
+    const says = (steps) => steps.filter((s) => s.say.length).map((s) => ({ seat: s.seat, say: s.say }));
+    return { state, more, ...(lines && { onTurn: lines.turn, ownWin: lines.own_win, bestWin: lines.best_win, own: says(lines.own), best: says(lines.best) }) };
+  };
+
+  const pack = async (text) => {
+    if (typeof CompressionStream === 'undefined') return { text };
+    return { gz: new Uint8Array(await new Response(new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer()) };
+  };
+  const unpack = ({ text, gz }) => (gz ? new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip'))).text() : text);
+
+  // A database of its own: the one with the card records can be cleared or changed without touching the games.
+  let dbp;
+  const open = () => (dbp ||= new Promise((res, rej) => {
+    const r = indexedDB.open('battlesphere.history', 1);
+    r.onupgradeneeded = () => {
+      for (const s of ['games', 'records']) r.result.createObjectStore(s, { keyPath: 'id' });
+      for (const s of ['lessons', 'positions']) r.result.createObjectStore(s, { keyPath: ['game', 'turn'] });
+    };
+    r.onsuccess = () => {
+      r.result.onclose = () => { dbp = null; };
+      r.result.onversionchange = () => { dbp = null; r.result.close(); };
+      res(r.result);
+    };
+    r.onerror = () => { dbp = null; rej(r.error); };
+  }));
+  // An iPhone can close the database of a page in the background without a word: what fails is tried once more on a new
+  // connection. Every write puts a whole row by its id, so twice is the same as once.
+  const tx = (...a) => once(...a).catch(() => { dbp?.then((d) => d.close(), () => {}); dbp = null; return once(...a); });
+  const once = async (stores, mode, fn) => {
+    const t = (await open()).transaction(stores, mode);
+    const r = fn(...stores.map((s) => t.objectStore(s)));
+    return new Promise((res, rej) => { t.oncomplete = () => res(r?.result); t.onerror = t.onabort = () => rej(t.error); });
+  };
+
+  const history = {
+    // add keeps a finished game. about: id, set, started, and what played (the page knows these).
+    async add(about, record) {
+      const row = { format: FORMAT, ...about, ...facts(record) };
+      const packed = await pack(JSON.stringify(record));
+      await tx(['games', 'records'], 'readwrite', (g, r) => { r.put({ id: row.id, ...packed }); g.put(row); });
+      return row;
+    },
+    // addLesson keeps what a search found. turn: the one asked for, 0 for a search of the whole game; onTurn: the lesson's.
+    async addLesson(game, turn, lesson, about) {
+      const row = { format: FORMAT, game, turn, ...about, ...gist(lesson) };
+      const packed = lesson.lines && await pack(JSON.stringify(lesson.lines));
+      await tx(['lessons', 'positions'], 'readwrite', (l, p) => { l.put(row); if (packed) p.put({ game, turn, ...packed }); });
+      return row;
+    },
+    games: () => tx(['games'], 'readonly', (s) => s.getAll()),
+    lessons: () => tx(['lessons'], 'readonly', (s) => s.getAll()),
+    // lines are a kept lesson's own, with the board at each step.
+    lines: async (game, turn) => { const x = await tx(['positions'], 'readonly', (s) => s.get([game, turn])); return x ? JSON.parse(await unpack(x)) : null; },
+    count: () => tx(['games'], 'readonly', (s) => s.count()),
+    // file is everything, as the parts of a JSON file, made game by game: import can tell games apart by their ids.
+    async file() {
+      const [games, lessons] = [await history.games(), await history.lessons()];
+      const parts = [JSON.stringify({ battlesphere: 'history', format: FORMAT }).slice(0, -1) + ',"games":['];
+      const one = async (store, key) => { const x = await tx([store], 'readonly', (s) => s.get(key)); return x ? Promise.resolve(unpack(x)).catch(() => 'null') : 'null'; }; // one that can't be read doesn't stop the rest
+      for (const [i, g] of games.entries()) {
+        const mine = [];
+        for (const l of lessons.filter((x) => x.game === g.id)) mine.push(JSON.stringify(l).slice(0, -1) + ',"lines":' + await one('positions', [l.game, l.turn]) + '}');
+        parts.push(new Blob([(i ? ',\n' : '\n') + JSON.stringify(g).slice(0, -1) + ',"record":' + await one('records', g.id) + ',"lessons":[' + mine.join(',') + ']}']));
+      }
+      return [...parts, ']}\n'];
+    },
+  };
+  if (typeof module !== 'undefined') module.exports = { facts, merge, gist };
+  else self.gameHistory = { ...history, merge };
 })();
 // The page's side of the web app. It runs before the game screen's own script: it starts the engine worker, carries
 // the screen's requests to it (fetch and EventSource never leave the device), answers card lookups from the phone's
@@ -115,6 +224,7 @@
       else if (d.log !== undefined) log(d.log);
       else if (d.ready) { isReady = true; log('ready'); ready(); offerGame(); wantSecond(); }
       else if (d.save) keep(d.save);
+      else if (d.record) recorded(d);
       else if (d.shared) startSecond(d.shared);
       else if (d.secondOff) endSecond('ended: ' + d.secondOff);
       else if (d.bench !== undefined) benchSays(d.bench);
@@ -329,15 +439,87 @@
   const keep = ({ seed, intents }) => {
     moves.set(seed, intents);
     if (current?.seed !== seed) return;
-    if (intents) store(Object.assign(current, { intents }));
-    else { localStorage.removeItem(GAME); current = null; }
+    if (intents) { endings.delete(current); store(Object.assign(current, { intents })); } else finishing = over(current);
   };
+  // A finished game goes into the history on this device (history.js), and only then stops being the game in progress.
+  const MATCH = 1; // a table here plays one
+  const endings = new Map(); // game -> its end being written; gone once the last answer is taken back and the game goes on
+  let finishing = Promise.resolve();
+  const kept = new Map(); // table -> the game's id in the history, for its lessons
+  const unsaved = new Map(); // games the storage refused, by id: tried again when the page comes back into view, and by Settings
+  const made = () => ({ engine: self.battlesphereMade?.engine, app: self.battlesphereMade?.app, net: self.battlesphereMade?.nets[settings.set]?.net, botName: self.battlesphereMade?.nets[settings.set]?.name, limit: settings.limit });
+  const waiting = new Map(); // asks for a record, by table and match
+  const recorded = ({ record, files }) => { waiting.get(record)?.(files); waiting.delete(record); };
+  const recordOf = async (table, wanted) => { // the server writes the end a moment after it says that the game is over
+    for (let i = 0; i < 120 && wanted(); i++) {
+      const files = await new Promise((r) => { waiting.set(table + '/' + MATCH, r); worker.postMessage({ record: table + '/' + MATCH }); });
+      if (files.json && JSON.parse(files.json).state === 'finished') return files;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    return null;
+  };
+  const put = async (g, about, files) => {
+    unsaved.set(about.id, [g, about, files]);
+    await gameHistory.add(about, files);
+    unsaved.delete(about.id);
+    kept.set(g.table, about.id);
+    if (saved()?.seed === g.seed) localStorage.removeItem(GAME);
+    log('kept in the history');
+  };
+  const retry = async () => { for (const x of [...unsaved.values()]) await put(...x).catch(() => {}); };
+  const over = async (g) => {
+    if (endings.has(g)) return;
+    const end = {}, wanted = () => endings.get(g) === end;
+    endings.set(g, end);
+    try {
+      const files = await recordOf(g.table, wanted);
+      if (!wanted()) return;
+      if (!files) {
+        if (saved()?.seed === g.seed) localStorage.removeItem(GAME);
+        throw new Error('no record of it');
+      }
+      const id = g.id || g.seed, now = made();
+      // What it began with, where that has changed since: the game was resumed after an update or with another time limit.
+      const began = g.made && JSON.stringify(g.made) !== JSON.stringify(now) ? { began: g.made } : {};
+      // A game the storage refuses stays the game in progress: resumed, it ends again and is kept then.
+      await put(g, { id, set: g.set, started: g.started, ended: new Date().toISOString(), decks: g.decks, by: navigator.webdriver ? 'test' : 'person', ...now, ...began }, files);
+      navigator.storage?.persist?.().then((yes) => log('storage ' + (yes ? 'is' : 'is not') + ' protected from clearing'), () => {});
+    } catch (e) {
+      log('not kept in the history: ' + (e?.message || e));
+    }
+    endings.delete(g);
+    if (current === g) current = null;
+  };
+  // What a search for a turning point says is kept with its game.
+  const searches = new Map(); // table and turn -> { game, turn, lesson, wrote, at }
+  let writes = Promise.resolve();
+  const writeLesson = (s) => {
+    if (s.wrote === s.lesson) return;
+    s.wrote = s.lesson;
+    s.at = Date.now();
+    const l = s.lesson; // one after another, so that an earlier part never lands on a later one
+    writes = writes.then(() => gameHistory.addLesson(s.game, s.turn, l, { at: new Date().toISOString(), ...made() })).catch((e) => { s.wrote = null; log('lesson not kept: ' + (e?.message || e)); });
+  };
+  const writeLessons = () => { for (const s of searches.values()) writeLesson(s); };
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') writeLessons(); else retry(); });
+  const heard = (table, query, answer) => {
+    const game = kept.get(table), turn = +query.get('turn') || 0, key = table + ' ' + turn;
+    if (query.has('ready') || query.has('chances') || !game) return;
+    const s = searches.get(key) || { game, turn, at: 0 }, old = s.lesson;
+    s.lesson = gameHistory.merge(old, answer, +query.get('have') || 0);
+    if (!s.lesson || s.lesson === old) return;
+    searches.set(key, s);
+    // The steps of a better line still being played out come one by one: they are written every few seconds, and when nobody waits for more.
+    if (!old || old.state !== s.lesson.state || !s.lesson.more || Date.now() - s.at > 5000) writeLesson(s);
+  };
+  const tableOf = (reply) => /\/t\/([^/?]+)/.exec(JSON.parse(reply).join)?.[1];
   // The seed is read and written as text: it does not fit a JavaScript number.
   const created = (body, reply) => {
     const seed = /"seed":\s*(\d+)/.exec(reply)?.[1];
     if (!seed) return;
     const request = body.replace(/"seed":\s*\d+\s*,?/, '').replace(/^\s*\{/, '{"seed":' + seed + ',').replace(/,\s*\}$/, '}');
-    current = { rules: RULES, decks: DECKS[settings.set] - before, set: settings.set, seed, body: request, intents: moves.get(seed) || '' };
+    const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8); // names the game in the history
+    current = { id, started: new Date().toISOString(), made: made(), table: tableOf(reply), rules: RULES, decks: DECKS[settings.set] - before, set: settings.set, seed, body: request, intents: moves.get(seed) || '' };
     store(current);
   };
   const call = (method, path, body) => new Promise((resolve, reject) => {
@@ -369,7 +551,8 @@
           g.body = g.body.replace(/"bot_policy":\s*"[^"]*"\s*,?/, '').replace(/,\s*\}$/, '}');
           current = g;
           worker.postMessage({ resume: { seed: g.seed, intents: g.intents, legacy: g.rules !== RULES } });
-          const join = JSON.parse(await call('POST', '/api/games', g.body)).join;
+          const reply = await call('POST', '/api/games', g.body), join = JSON.parse(reply).join;
+          g.table = tableOf(reply);
           history.replaceState(null, '', BASE + join);
           log('resumed');
           screen();
@@ -399,9 +582,11 @@
   const engineFetch = (req, path) => req.text().then((body) => new Promise((resolve, reject) => {
     // The lobby before is for finishing a game begun with it: a new game starts from the lobby as it is now.
     if (before && req.method === 'POST' && path === '/api/games' && !new URLSearchParams(search).has('before')) {
-      localStorage.removeItem(GAME);
-      current = null; // the old game runs until the page is left, and must not save itself again
-      return location.assign(BASE + '/');
+      return Promise.race([finishing, new Promise((r) => setTimeout(r, 3000))]).then(() => {
+        localStorage.removeItem(GAME);
+        current = null; // the old game runs until the page is left, and must not save itself again
+        location.assign(BASE + '/');
+      });
     }
     let out, stop, done = false;
     const stream = new ReadableStream({ start(c) { out = c; }, cancel() { done = true; stop(); } });
@@ -443,6 +628,14 @@
       if (p === '/art/named') return cards.art(u.searchParams.get('exact'));
       if (p === '/art/token') return cards.tokenArt(u.searchParams);
       if (p === '/cards/named') return cards.text(u.searchParams.get('exact'));
+      const lesson = /^\/api\/tables\/([^/]+)\/matches\/\d+\/lesson$/.exec(p);
+      if (lesson && req.method !== 'GET') writeLessons(); // the search is left
+      else if (lesson) {
+        return engineFetch(req, p + u.search).then((r) => {
+          if (r.ok) r.clone().json().then((a) => heard(lesson[1], u.searchParams, a)).catch(() => {});
+          return r;
+        });
+      }
       if (p.startsWith('/api/') || p === '/healthz') return engineFetch(req, p + u.search);
     }
     return realFetch(req);
@@ -693,6 +886,32 @@
       dl.disabled = false;
       lock?.release();
     };
+    const send = el('button', { textContent: 'Export games' });
+    let file = null; // made, and waiting for a second tap: a phone shares only right after one
+    send.onclick = async () => {
+      send.disabled = true;
+      try {
+        file ||= new File(await gameHistory.file(), 'battlesphere-games-' + new Date().toISOString().slice(0, 10) + '.json', { type: 'application/json' });
+        if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) await navigator.share({ files: [file] });
+        else {
+          const a = el('a', { href: URL.createObjectURL(file), download: file.name });
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+        }
+      } catch (e) {
+        if (e.name === 'NotAllowedError') { send.disabled = false; send.textContent = 'Share the file'; return; }
+        if (e.name !== 'AbortError') { got.textContent = 'Export failed: ' + e.message; log('export failed: ' + e.message); }
+      }
+      file = null;
+      countGames();
+    };
+    const refused = el('p', { className: 'wa-note', role: 'status' });
+    const countGames = () => gameHistory.count().then((n) => {
+      send.textContent = 'Export games (' + n + ')';
+      send.disabled = !n;
+    }, (e) => { send.disabled = true; log('no history: ' + (e?.message || e)); }).then(() => {
+      refused.textContent = unsaved.size ? unsaved.size + ' not saved: the browser\'s storage refused. Trying again.' : '';
+    });
     const tester = (name, run) => el('button', { textContent: name, onclick: async (e) => {
       const test = e.currentTarget;
       test.disabled = true;
@@ -716,11 +935,11 @@
       select('Second engine', [['on', 'on (faster)'], ['off', 'off (less memory)']], settings.second, (v) => { settings.second = v; save(); location.assign(BASE + '/'); }),
       el('p', { className: 'wa-note', textContent: 'The second engine uses another core for the same moves. It turns itself off if the page runs out of memory.' }),
       el('p', { className: 'wa-note', textContent: 'A time limit makes the bot weaker by an amount not yet measured. Changing a setting reloads the app; changing the first two ends the current game.' }),
-      dl, tester('Speed test (2 to 3 minutes)', speedTest), tester('Turning point test (up to 10 minutes)', async (say) => { await lessonTest(say); await lessonTest(say, 'none'); }), got, copy, text,
+      send, refused, dl, tester('Speed test (2 to 3 minutes)', speedTest), tester('Turning point test (up to 10 minutes)', async (say) => { await lessonTest(say); await lessonTest(say, 'none'); }), got, copy, text,
       el('p', { className: 'wa-note', textContent: 'Unofficial fan content, not approved or endorsed by Wizards of the Coast. Card images and text come from Scryfall. Portions of the materials used are property of Wizards of the Coast.' }));
     const gear = el('button', { id: 'wa-gear', textContent: (settings.set === 'mh3' ? 'Modern Horizons 3' : 'Foundations') + ' ⚙', ariaLabel: 'App settings' });
     gear.dataset.appSettings = ''; // the game's own menu finds the button by this and offers it there
-    const show = (on) => { panel.hidden = !on; };
+    const show = (on) => { panel.hidden = !on; if (on) { file = null; retry().then(countGames); } };
     gear.onclick = () => show(panel.hidden);
     addEventListener('keydown', (e) => { if (e.key === 'Escape' && !panel.hidden) { show(false); e.stopPropagation(); } }, true);
     addEventListener('pointerdown', (e) => { if (!panel.hidden && !panel.contains(e.target) && e.target !== gear) show(false); }, true);

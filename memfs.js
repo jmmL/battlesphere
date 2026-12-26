@@ -76,5 +76,7 @@ function memfs(print) {
   };
   for (const k of ['chmod', 'fchmod', 'chown', 'fchown', 'lchown', 'utimes']) fs[k] = (...a) => a[a.length - 1](null);
   for (const k of ['readlink', 'link', 'symlink']) fs[k] = (...a) => a[a.length - 1](err('ENOSYS'));
-  return { fs, put, mkdirs, drop };
+  // read is a file as text, for the page; undefined when there is none.
+  const read = (p) => { const f = files.get(p); return f && new TextDecoder().decode(f.data.subarray(0, f.size)); };
+  return { fs, put, mkdirs, drop, read };
 }

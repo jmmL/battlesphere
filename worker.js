@@ -36,10 +36,13 @@ self.gorgeRest = () => rest.port2.postMessage(0);
 // The second engine reads only the card tables, not the cards' own files.
 const tables = (path) => path.startsWith('/cards/kernel-tables/') || path === '/cards/cards.lock';
 
+let game = () => ({}); // the server's record of a match, by its table and number
+
 // from: what the main engine's worker loaded (the compiled program is shared, not compiled again), for a second engine.
 async function boot(cfg, from) {
   const second = !!from;
   const mem = memfs((line) => say({ log: line }));
+  game = (at) => Object.fromEntries(['json', 'intents', 'events'].map((ext) => [ext, mem.read('/data/' + at + '.' + ext)]));
   self.fs = mem.fs;
   say({ status: 'Checking the files' });
   const [common, set, engine] = from ? from.lists : await Promise.all(['data/common.json', 'data/' + cfg.Set + '.json', 'engine.json'].map(load.json));
@@ -109,6 +112,7 @@ onmessage = (e) => {
   else if (d.share !== undefined) { if (d.share) say({ shared }); shared = null; }
   else if (d.link) { link = d.link; listen(); }
   else if (d.gone) self.gorgeLinkIn(null);
+  else if (d.record) say({ record: d.record, files: game(d.record) });
   else if (d.bench) self.gorgeBench();
   else if ('lessonTest' in d) self.gorgeLessonTest(d.lessonTest);
   else if (d.abort !== undefined) self.gorgeAbort && self.gorgeAbort(d.abort);
