@@ -237,6 +237,18 @@
     }
     log('speed test finished');
   };
+  // The teacher's speed test: the search for a turning point in a recorded lost game (lesson-SET.json, or ?game=URL).
+  const lessonTest = async (show, from) => {
+    await started;
+    const rec = from ? await (await realFetch(from)).text() : '';
+    show('starting the second engine');
+    await Promise.race([secondUp, new Promise((r) => setTimeout(r, 90000))]);
+    await new Promise((done) => {
+      benchSays = (s) => { if (s === null) return done(); log(s); show(s); };
+      worker.postMessage({ lessonTest: rec });
+    });
+    log('lesson test finished');
+  };
   // ?speedtest&copies=N asks whether this device can hold N engines at once, which searching on N cores needs: one
   // more engine at a time is started, and then all of them run the speed test together.
   const copies = async (n) => {
@@ -276,7 +288,7 @@
     const every = setInterval(post, 3000);
     try {
       const n = +query.get('copies');
-      if (n) await copies(n); else await speedTest(() => {});
+      if (n) await copies(n); else if (query.has('lessontest')) await lessonTest(() => {}, query.get('game')); else await speedTest(() => {});
     } catch (e) {
       log('speed test failed: ' + e.message);
     }
@@ -680,21 +692,21 @@
       dl.disabled = false;
       lock?.release();
     };
-    const test = el('button', { textContent: 'Speed test (2 to 3 minutes)' });
-    test.onclick = async () => {
+    const tester = (name, run) => el('button', { textContent: name, onclick: async (e) => {
+      const test = e.currentTarget;
       test.disabled = true;
       let lock;
       try { lock = await navigator.wakeLock?.request('screen'); } catch (_) {}
       try {
-        await speedTest((s) => { got.textContent = s; });
+        await run((s) => { got.textContent = s; });
         got.textContent = 'Done. Tap Copy log and send it.';
       } catch (e) {
-        log('speed test failed: ' + e.message);
+        log(name + ' failed: ' + e.message);
         got.textContent = 'The test stopped: ' + e.message + '. Tap Copy log and send it.';
       }
       test.disabled = false;
       lock?.release();
-    };
+    } });
     const shut = el('button', { id: 'wa-shut', textContent: '✕', ariaLabel: 'Close settings', onclick: () => show(false) });
     const panel = el('div', { id: 'wa-panel', hidden: true },
       el('header', {}, el('h2', { textContent: 'Settings' }), shut),
@@ -703,7 +715,7 @@
       select('Second engine', [['on', 'on (faster)'], ['off', 'off (less memory)']], settings.second, (v) => { settings.second = v; save(); location.assign(BASE + '/'); }),
       el('p', { className: 'wa-note', textContent: 'The second engine uses another core for the same moves. It turns itself off if the page runs out of memory.' }),
       el('p', { className: 'wa-note', textContent: 'A time limit makes the bot weaker by an amount not yet measured. Changing a setting reloads the app; changing the first two ends the current game.' }),
-      dl, test, got, copy, text,
+      dl, tester('Speed test (2 to 3 minutes)', speedTest), tester('Turning point test (up to 5 minutes)', lessonTest), got, copy, text,
       el('p', { className: 'wa-note', textContent: 'Unofficial fan content, not approved or endorsed by Wizards of the Coast. Card images and text come from Scryfall. Portions of the materials used are property of Wizards of the Coast.' }));
     const gear = el('button', { id: 'wa-gear', textContent: (settings.set === 'mh3' ? 'Modern Horizons 3' : 'Foundations') + ' ⚙', ariaLabel: 'App settings' });
     gear.dataset.appSettings = ''; // the game's own menu finds the button by this and offers it there
@@ -717,5 +729,5 @@
   const query = new URLSearchParams(search);
   if (query.get('set') === 'fdn' || query.get('set') === 'mh3') { settings.set = query.get('set'); save(); }
   boot().catch((e) => fail(e.message));
-  if (query.has('speedtest')) auto(query);
+  if (query.has('speedtest') || query.has('lessontest')) auto(query);
 })();

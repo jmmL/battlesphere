@@ -110,6 +110,7 @@ onmessage = (e) => {
   else if (d.link) { link = d.link; listen(); }
   else if (d.gone) self.gorgeLinkIn(null);
   else if (d.bench) self.gorgeBench();
+  else if ('lessonTest' in d) self.gorgeLessonTest(d.lessonTest);
   else if (d.abort !== undefined) self.gorgeAbort && self.gorgeAbort(d.abort);
   else self.gorgeRequest(d.id, d.method, d.path, d.headers, d.body);
 };
