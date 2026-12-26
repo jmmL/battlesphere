@@ -10,7 +10,11 @@ function memfs(print) {
   const parent = (p) => p.slice(0, p.lastIndexOf('/')) || '/';
   const base = (p) => p.slice(p.lastIndexOf('/') + 1);
   const mkdirs = (p) => { if (dirs.has(p)) return; mkdirs(parent(p)); dirs.set(p, new Set()); dirs.get(parent(p)).add(base(p)); };
-  const put = (p, data) => { mkdirs(parent(p)); files.set(p, { data, size: data.length, mtime: Date.now() }); dirs.get(parent(p)).add(base(p)); };
+  // Mounted files all have the time of the mount: the program refuses compiled cards older than any file they came from.
+  const mounted = Date.now();
+  const put = (p, data, mtime = mounted) => { mkdirs(parent(p)); files.set(p, { data, size: data.length, mtime }); dirs.get(parent(p)).add(base(p)); };
+  // blank is a file with a size and nothing in it, for one that the program only looks at from outside (pack.py).
+  const blank = (p, size) => { put(p, new Uint8Array(0)); files.get(p).size = size; };
   const drop = (gone) => { for (const p of [...files.keys()]) if (gone(p)) { files.delete(p); dirs.get(parent(p)).delete(base(p)); } };
   const stat = (p) => {
     const f = files.get(p), d = dirs.has(p);
@@ -41,7 +45,7 @@ function memfs(print) {
     open(p, flags, mode, cb) {
       p = norm(p);
       const f = files.get(p), d = dirs.has(p);
-      if (!f && !d) { if (!(flags & C.O_CREAT)) return cb(err('ENOENT')); if (!dirs.has(parent(p))) return cb(err('ENOENT')); put(p, new Uint8Array(0)); }
+      if (!f && !d) { if (!(flags & C.O_CREAT)) return cb(err('ENOENT')); if (!dirs.has(parent(p))) return cb(err('ENOENT')); put(p, new Uint8Array(0), Date.now()); }
       else if (flags & C.O_CREAT && flags & C.O_EXCL) return cb(err('EEXIST'));
       else if (f && flags & C.O_TRUNC) { f.data = new Uint8Array(0); f.size = 0; f.mtime = Date.now(); }
       fds.set(next, { p, pos: 0, append: !!(flags & C.O_APPEND) });
@@ -78,5 +82,6 @@ function memfs(print) {
   for (const k of ['readlink', 'link', 'symlink']) fs[k] = (...a) => a[a.length - 1](err('ENOSYS'));
   // read is a file as text, for the page; undefined when there is none.
   const read = (p) => { const f = files.get(p); return f && new TextDecoder().decode(f.data.subarray(0, f.size)); };
-  return { fs, put, mkdirs, drop, read };
+  return { fs, put, blank, mkdirs, drop, read };
 }
+if (typeof module !== 'undefined') module.exports = { memfs };

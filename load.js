@@ -1,11 +1,11 @@
-// Downloads the app's large files in pieces, one at a time. Each piece is retried, has a time limit for silence, is checked
+// Downloads the app's large files in pieces, a few at a time. Each piece is retried, has a time limit for silence, is checked
 // and is kept in the 'parts' cache as soon as it arrives, so a broken download goes on from where it stopped. Every
 // failure names its file. (The service worker leaves these pieces to this file.)
 'use strict';
 const PARTS = 'parts';
-const loader = ({ log, progress, tries = 5, silence = 5000, slow = 20000, pause = 1500 }) => {
-  let done = 0, total = 0;
-  const report = (n) => { done += n; progress(done, total); };
+const loader = ({ log, progress, tries = 5, silence = 5000, slow = 20000, pause = 1500, atOnce = 4 }) => {
+  let done = 0, total = 0, gaveUp = false, heard = 0; // heard: when any piece last got something
+  const report = (n) => { done += n; if (n > 0) heard = Date.now(); if (!gaveUp) progress(done, total); };
   const why = (e) => (e && (e.name + ': ' + e.message)) || String(e);
 
   // Every piece is checked against the checksum in the list that names it, so the joined file is the one that was built.
@@ -26,14 +26,17 @@ const loader = ({ log, progress, tries = 5, silence = 5000, slow = 20000, pause 
   async function fetchBytes(url, size, hash) {
     const stop = new AbortController();
     let got = 0;
-    // Each wait has its own limit; aborting is not relied on to end it.
+    // Each wait has its own limit; aborting is not relied on to end it. On a slow line the server may send the pieces one
+    // after another, so a piece waits longer (up to `slow`) while others get theirs.
     const wait = async (promise) => {
-      try {
+      const from = Date.now();
+      for (;;) try {
         return await within(promise, silence, '');
       } catch (e) {
         if (!e.message.startsWith(': no answer')) throw e;
+        if (Date.now() - heard < silence && Date.now() - from < slow) continue;
         stop.abort();
-        throw new Error('nothing arrived for ' + silence / 1000 + ' s (' + got + ' of ' + size + ' bytes)');
+        throw new Error('nothing arrived for ' + Math.round((Date.now() - from) / 100) / 10 + ' s (' + got + ' of ' + size + ' bytes)');
       }
     };
     try {
@@ -88,6 +91,21 @@ const loader = ({ log, progress, tries = 5, silence = 5000, slow = 20000, pause 
     }
   }
 
+  // A file that got shorter has fewer pieces, and nothing asks for the last ones of the longer one again.
+  async function dropRest(m, prefix) {
+    try {
+      const cache = typeof caches === 'undefined' ? null : await within(caches.open(PARTS), slow, 'opening storage');
+      const stems = new Set(m.parts.map((p) => stem(new URL(prefix + p.f, self.location.href).href)));
+      const file = (s) => s.replace(/\.\d+$/, ''), mine = new Set([...stems].map(file));
+      for (const k of cache ? await within(cache.keys(), slow, 'listing stored pieces') : []) {
+        const s = stem(k.url || k);
+        if (mine.has(file(s)) && !stems.has(s)) await within(cache.delete(k), slow, 'dropping an old piece');
+      }
+    } catch (e) {
+      log('old pieces of ' + prefix + ' not dropped: ' + why(e));
+    }
+  }
+
   async function part(p) {
     const url = new URL(p.f, self.location.href).href;
     const began = Date.now(), took = () => ((Date.now() - began) / 1000).toFixed(1) + ' s';
@@ -121,6 +139,26 @@ const loader = ({ log, progress, tries = 5, silence = 5000, slow = 20000, pause 
     return bytes;
   }
 
+  // each calls use(bytes, at) for every one of parts ({ p, at }), reading `atOnce` of them at a time: most of a piece's time
+  // is waiting for the server to start sending it. After a failure no further piece is begun.
+  async function each(parts, prefix, use) {
+    const left = parts.slice();
+    gaveUp = false;
+    const go = async () => {
+      while (left.length && !gaveUp) {
+        const { p, at } = left.shift();
+        try {
+          use(await part({ f: prefix + p.f, n: p.n, h: p.h }), at);
+        } catch (e) {
+          gaveUp = true; // and the pieces still on their way report no more progress over the failure
+          throw e;
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: atOnce }, go));
+  }
+  const placed = (m) => { let at = 0; return m.parts.map((p) => { const x = { p, at }; at += p.n; return x; }); };
+
   return {
     json: (url) => retrying(url, async () => {
       const r = await fetch(url);
@@ -136,26 +174,17 @@ const loader = ({ log, progress, tries = 5, silence = 5000, slow = 20000, pause 
     // some gives copies of the files of m that want(path) picks, reading only the pieces that hold them.
     async some(m, prefix, want) {
       const files = m.files.filter(([path]) => want(path)).map(([path, off, len]) => ({ path, off, data: new Uint8Array(len) }));
-      let at = 0;
-      for (const p of m.parts) {
-        const inside = files.filter((f) => f.off < at + p.n && f.off + f.data.length > at);
-        if (inside.length) {
-          const b = await part({ f: prefix + p.f, n: p.n, h: p.h });
-          for (const f of inside) f.data.set(b.subarray(Math.max(f.off - at, 0), f.off + f.data.length - at), Math.max(at - f.off, 0));
-        }
-        at += p.n;
-      }
+      const inside = ({ p, at }) => files.filter((f) => f.off < at + p.n && f.off + f.data.length > at);
+      await each(placed(m).filter((x) => inside(x).length), prefix, (b, at) => {
+        for (const f of inside({ p: { n: b.length }, at })) f.data.set(b.subarray(Math.max(f.off - at, 0), f.off + f.data.length - at), Math.max(at - f.off, 0));
+      });
       return files.map((f) => [f.path, f.data]);
     },
     // whole puts a file's pieces together. prefix is the folder the manifest's names are in.
     async whole(m, prefix) {
       const all = new Uint8Array(m.size);
-      let at = 0;
-      for (const p of m.parts) {
-        const b = await part({ f: prefix + p.f, n: p.n, h: p.h });
-        all.set(b, at);
-        at += b.length;
-      }
+      await each(placed(m), prefix, (b, at) => all.set(b, at));
+      await dropRest(m, prefix);
       return all;
     },
   };

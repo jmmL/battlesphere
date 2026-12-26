@@ -11,7 +11,7 @@ const load = loader({
     const now = Date.now();
     if (now - shown < 250 && done !== total) return;
     shown = now;
-    say({ progress: 'Loading ' + (done / 1e6).toFixed(0) + ' of ' + (total / 1e6).toFixed(0) + ' MB' });
+    say({ progress: 'Loading ' + Math.floor((100 * done) / total) + '%' }); // not in MB: what is sent is packed, about a quarter of this
   },
 });
 
@@ -20,6 +20,7 @@ async function bundle(mem, m, only, at = (path) => path) {
   if (only) for (const [path, data] of await load.some(m, 'data/', only)) mem.put(path, data);
   else {
     const all = await load.whole(m, 'data/');
+    for (const [path, size] of m.blank || []) mem.blank(path, size);
     for (const [path, off, len] of m.files) if (at(path)) mem.put(at(path), all.subarray(off, off + len));
   }
   for (const d of m.dirs) mem.mkdirs(d);

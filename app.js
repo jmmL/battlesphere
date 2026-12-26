@@ -1,4 +1,4 @@
-self.battlesphereMade = {"engine": "bcba0ee94fe5", "bots": ["a10 (Foundations)", "K2 (Modern Horizons 3)"], "app": "864a780aea20", "nets": {"fdn": {"name": "a10 (Foundations)", "net": "b44552489923"}, "mh3": {"name": "K2 (Modern Horizons 3)", "net": "f8a592f76457"}}};
+self.battlesphereMade = {"engine": "550323a9b822", "bots": ["a10 (Foundations)", "K2 (Modern Horizons 3)"], "app": "f29acaac139f", "nets": {"fdn": {"name": "a10 (Foundations)", "net": "b44552489923"}, "mh3": {"name": "K2 (Modern Horizons 3)", "net": "f8a592f76457"}}};
 // What the game screen is told about a printed card, from Scryfall's record of it: the same answer as the server's
 // (server/gorged/art.go in the engine: facts, faceFacts, asFaces); test/facts.test.js compares the two.
 'use strict';
@@ -218,7 +218,7 @@ self.battlesphereMade = {"engine": "bcba0ee94fe5", "bots": ["a10 (Foundations)",
     worker.onmessage = (e) => {
       const d = e.data;
       if (d.ready || d.fail) clearTimeout(watch);
-      else if (d.progress !== undefined || d.status || d.log !== undefined) { if (!isReady) heard(); }
+      else if (d.progress !== undefined || d.status || d.log !== undefined) { if (!isReady && !broken) heard(); }
       if (d.progress !== undefined) { last = d.progress; splash(d.progress); }
       else if (d.status) { last = d.status; log(d.status); splash(d.status); }
       else if (d.log !== undefined) log(d.log);
@@ -314,6 +314,16 @@ self.battlesphereMade = {"engine": "bcba0ee94fe5", "bots": ["a10 (Foundations)",
   };
   const report = () => [navigator.userAgent, 'cores ' + navigator.hardwareConcurrency, 'settings ' + JSON.stringify(settings), 'ui ' + uiDiag(), '--- log ---', ...lines].join('\n');
 
+  // loaded waits for the engine and meanwhile shows how far the download is, which can take a minute.
+  let watching = () => {};
+  const loaded = async (show) => {
+    if (!isReady) {
+      watching = show;
+      show(pending || 'Loading');
+    }
+    try { await started; } finally { watching = () => {}; }
+  };
+
   // ---- the speed test: the engine's fixed moves, then how much more the network maths does on several cores ----
   let benchSays = () => {};
   const cores = (n) => new Promise((res, rej) => {
@@ -330,7 +340,7 @@ self.battlesphereMade = {"engine": "bcba0ee94fe5", "bots": ["a10 (Foundations)",
     }
   });
   const speedTest = async (show) => {
-    await started;
+    await loaded(show);
     show('starting the second engine');
     await Promise.race([secondUp, new Promise((r) => setTimeout(r, 90000))]);
     log('speed test started');
@@ -350,7 +360,7 @@ self.battlesphereMade = {"engine": "bcba0ee94fe5", "bots": ["a10 (Foundations)",
   // The teacher's speed test: the search for a turning point in a recorded lost game (lesson-SET.json), in one without a lesson
   // ('none') or in another (?game=none or URL).
   const lessonTest = async (show, from) => {
-    await started;
+    await loaded(show);
     const rec = from && from !== 'none' ? await (await realFetch(from)).text() : from || '';
     show('starting the second engine');
     await Promise.race([secondUp, new Promise((r) => setTimeout(r, 90000))]);
@@ -421,7 +431,7 @@ self.battlesphereMade = {"engine": "bcba0ee94fe5", "bots": ["a10 (Foundations)",
       log('second engine: off from now on (settings)');
     }
     if (engine) endSecond('ended with the first');
-    splash('Something went wrong: ' + why); failed(new Error(why));
+    splash('Something went wrong: ' + why); broken = true; failed(new Error(why));
   };
 
   // ---- the game in progress ----
@@ -848,8 +858,11 @@ self.battlesphereMade = {"engine": "bcba0ee94fe5", "bots": ["a10 (Foundations)",
 
   // ---- loading screen and settings ----
   let splashEl, pending = 'Starting';
+  let broken = false; // after a failure its message stays
   const splash = (text) => {
+    if (broken && text !== pending) return;
     pending = text;
+    if (text) watching(text);
     if (!splashEl) return;
     splashEl.hidden = text === null;
     splashEl.querySelector('p').textContent = text || '';
