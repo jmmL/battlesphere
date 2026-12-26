@@ -56,6 +56,19 @@
   };
   addEventListener('error', (e) => log('page error: ' + e.message));
   addEventListener('unhandledrejection', (e) => log('page error: ' + e.reason));
+  try {
+    if (typeof PerformanceObserver !== 'undefined') {
+      let lastSlow = -5000;
+      new PerformanceObserver((list) => {
+        for (const e of list.getEntries()) {
+          if (e.duration >= 500 && e.startTime - lastSlow >= 5000) {
+            lastSlow = e.startTime;
+            log('slow frame: ' + Math.round(e.duration) + 'ms');
+          }
+        }
+      }).observe({ type: 'longtask', buffered: true });
+    }
+  } catch (_) {}
   const realFetch = self.fetch.bind(self);
   const el = (tag, props, ...kids) => {
     const n = Object.assign(document.createElement(tag), props);
@@ -172,7 +185,24 @@
       endSecond('did not start: ' + e.message);
     }
   };
-  const report = () => [navigator.userAgent, 'cores ' + navigator.hardwareConcurrency, 'settings ' + JSON.stringify(settings), '--- log ---', ...lines].join('\n');
+  const uiDiag = () => {
+    try {
+      const lay = JSON.parse(localStorage.getItem('gorge.layouts.v1') || 'null');
+      const ps = JSON.parse(localStorage.getItem('gorge.playsettings.v1') || 'null');
+      const g = saved();
+      const panels = lay?.current?.panels;
+      return JSON.stringify({
+        vp: innerWidth + 'x' + innerHeight,
+        rail: panels?.rail ?? 'default',
+        prompt: panels?.prompt?.placement ?? 'default',
+        play: ps ? { preset: ps.preset, autoPass: ps.autoPass } : 'default',
+        game: g ? { set: g.set, decks: g.decks, seed: g.seed, n: JSON.parse(g.intents || '[]').length } : null,
+      });
+    } catch (_) {
+      return 'unavailable';
+    }
+  };
+  const report = () => [navigator.userAgent, 'cores ' + navigator.hardwareConcurrency, 'settings ' + JSON.stringify(settings), 'ui ' + uiDiag(), '--- log ---', ...lines].join('\n');
 
   // ---- the speed test: the engine's fixed moves, then how much more the network maths does on several cores ----
   let benchSays = () => {};
