@@ -237,10 +237,11 @@
     }
     log('speed test finished');
   };
-  // The teacher's speed test: the search for a turning point in a recorded lost game (lesson-SET.json, or ?game=URL).
+  // The teacher's speed test: the search for a turning point in a recorded lost game (lesson-SET.json), in one without a lesson
+  // ('none') or in another (?game=none or URL).
   const lessonTest = async (show, from) => {
     await started;
-    const rec = from ? await (await realFetch(from)).text() : '';
+    const rec = from && from !== 'none' ? await (await realFetch(from)).text() : from || '';
     show('starting the second engine');
     await Promise.race([secondUp, new Promise((r) => setTimeout(r, 90000))]);
     await new Promise((done) => {
@@ -715,7 +716,7 @@
       select('Second engine', [['on', 'on (faster)'], ['off', 'off (less memory)']], settings.second, (v) => { settings.second = v; save(); location.assign(BASE + '/'); }),
       el('p', { className: 'wa-note', textContent: 'The second engine uses another core for the same moves. It turns itself off if the page runs out of memory.' }),
       el('p', { className: 'wa-note', textContent: 'A time limit makes the bot weaker by an amount not yet measured. Changing a setting reloads the app; changing the first two ends the current game.' }),
-      dl, tester('Speed test (2 to 3 minutes)', speedTest), tester('Turning point test (up to 5 minutes)', lessonTest), got, copy, text,
+      dl, tester('Speed test (2 to 3 minutes)', speedTest), tester('Turning point test (up to 10 minutes)', async (say) => { await lessonTest(say); await lessonTest(say, 'none'); }), got, copy, text,
       el('p', { className: 'wa-note', textContent: 'Unofficial fan content, not approved or endorsed by Wizards of the Coast. Card images and text come from Scryfall. Portions of the materials used are property of Wizards of the Coast.' }));
     const gear = el('button', { id: 'wa-gear', textContent: (settings.set === 'mh3' ? 'Modern Horizons 3' : 'Foundations') + ' ⚙', ariaLabel: 'App settings' });
     gear.dataset.appSettings = ''; // the game's own menu finds the button by this and offers it there
