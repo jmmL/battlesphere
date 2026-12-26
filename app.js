@@ -357,6 +357,7 @@
     // The lobby before is for finishing a game begun with it: a new game starts from the lobby as it is now.
     if (before && req.method === 'POST' && path === '/api/games' && !new URLSearchParams(search).has('before')) {
       localStorage.removeItem(GAME);
+      current = null; // the old game runs until the page is left, and must not save itself again
       return location.assign(BASE + '/');
     }
     let out, stop, done = false;
