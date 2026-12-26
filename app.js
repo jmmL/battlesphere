@@ -278,7 +278,7 @@
   const RULES = 2; // which questions a person is asked; a saved game without it is from before 25 Dec 2026
   // The lobby's decks, by card set: raised when they change, because a seed deals from the list. The server gets the list
   // before (webapp/decks-before) when the saved game began with it. test_battlesphere.py pins these to the folders.
-  const DECKS = { fdn: 1, mh3: 2 };
+  const DECKS = { fdn: 2, mh3: 3 };
   const saved = () => JSON.parse(localStorage.getItem(GAME) || 'null');
   const moves = new Map(); // seed -> the latest decisions, which can arrive before the reply that names the seed
   let current = null;
@@ -354,6 +354,11 @@
   };
 
   const engineFetch = (req, path) => req.text().then((body) => new Promise((resolve, reject) => {
+    // The lobby before is for finishing a game begun with it: a new game starts from the lobby as it is now.
+    if (before && req.method === 'POST' && path === '/api/games' && !new URLSearchParams(search).has('before')) {
+      localStorage.removeItem(GAME);
+      return location.assign(BASE + '/');
+    }
     let out, stop, done = false;
     const stream = new ReadableStream({ start(c) { out = c; }, cancel() { done = true; stop(); } });
     stop = send(req.method, path, Object.fromEntries(req.headers), body, (kind, v) => {
