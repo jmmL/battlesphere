@@ -1,4 +1,4 @@
-self.battlesphereMade = {"engine": "f3bd1c2c609b", "bots": ["a10 (Foundations)", "K2 (Modern Horizons 3)"], "app": "3c96aa1b199d", "nets": {"fdn": {"name": "a10 (Foundations)", "net": "b44552489923"}, "mh3": {"name": "K2 (Modern Horizons 3)", "net": "f8a592f76457"}}};
+self.battlesphereMade = {"engine": "88a51aa908c5", "bots": ["c1 (Foundations)", "c1 (Modern Horizons 3)"], "app": "0c49b4ad8c20", "nets": {"fdn": {"name": "c1 (Foundations)", "net": "121662f4adb1"}, "mh3": {"name": "c1 (Modern Horizons 3)", "net": "52ec412f4921"}}};
 // What the game screen is told about a printed card, from Scryfall's record of it: the same answer as the server's
 // (server/gorged/art.go in the engine: facts, faceFacts, asFaces); test/facts.test.js compares the two.
 'use strict';
@@ -438,7 +438,9 @@ self.battlesphereMade = {"engine": "f3bd1c2c609b", "bots": ["a10 (Foundations)",
   // iOS closes pages in the background, and the game server with them. The page keeps how the game was made and every
   // answered decision; the same request and seed make the same game, and the decisions are played into it again.
   const GAME = 'webapp.game';
-  const RULES = 2; // which questions a person is asked; a saved game without it is from before 25 Dec 2026
+  // Which menu a game is played with, kept in the saved game. 1 (no mark): from before 25 Dec 2026, a person is asked less.
+  // 2: from before c1, whose own seat has two engine switches that change what it is offered and how it pays.
+  const RULES = 3;
   // The lobby's decks, by card set: raised when they change, because a seed deals from the list. The server gets the list
   // before (webapp/decks-before) when the saved game began with it. test_battlesphere.py pins these to the folders.
   const DECKS = { fdn: 2, mh3: 3 };
@@ -560,7 +562,7 @@ self.battlesphereMade = {"engine": "f3bd1c2c609b", "bots": ["a10 (Foundations)",
           // There is one bot for a card set, and it may have been replaced since: the server's own is meant.
           g.body = g.body.replace(/"bot_policy":\s*"[^"]*"\s*,?/, '').replace(/,\s*\}$/, '}');
           current = g;
-          worker.postMessage({ resume: { seed: g.seed, intents: g.intents, legacy: g.rules !== RULES } });
+          worker.postMessage({ resume: { seed: g.seed, intents: g.intents, legacy: !(g.rules >= 2), plain: !(g.rules >= 3) } });
           const reply = await call('POST', '/api/games', g.body), join = JSON.parse(reply).join;
           g.table = tableOf(reply);
           history.replaceState(null, '', BASE + join);

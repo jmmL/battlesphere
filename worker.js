@@ -63,6 +63,7 @@ async function boot(cfg, from) {
   self.gorgeSecondOff = (why) => say({ secondOff: why });
   self.gorgeSave = (seed, intents) => say({ save: { seed, intents } });
   self.gorgeLegacy = (seed) => !!resume && resume.seed === seed && resume.legacy; // asked before gorgeResume
+  self.gorgePlain = (seed) => !!resume && resume.seed === seed && resume.plain; // made before the bot's seat had its switches
   self.gorgeResume = (seed) => {
     const r = resume;
     if (!r || r.seed !== seed) return '';
