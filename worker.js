@@ -116,6 +116,7 @@ onmessage = (e) => {
   else if (d.gone) self.gorgeLinkIn(null);
   else if (d.record) say({ record: d.record, files: game(d.record) });
   else if (d.bench) self.gorgeBench();
+  else if ('parity' in d) self.gorgeParity(d.parity);
   else if ('lessonTest' in d) self.gorgeLessonTest(d.lessonTest);
   else if (d.abort !== undefined) self.gorgeAbort && self.gorgeAbort(d.abort);
   else self.gorgeRequest(d.id, d.method, d.path, d.headers, d.body);

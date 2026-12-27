@@ -1,4 +1,4 @@
-self.battlesphereMade = {"engine": "96c038646713", "bots": ["c1 (Foundations)", "c1 (Modern Horizons 3)"], "app": "ad087bddbafb", "nets": {"fdn": {"name": "c1 (Foundations)", "net": "121662f4adb1"}, "mh3": {"name": "c1 (Modern Horizons 3)", "net": "52ec412f4921"}}};
+self.battlesphereMade = {"engine": "3d940a583fa3", "bots": ["c1 (Foundations)", "c1 (Modern Horizons 3)"], "app": "64ad0f737b60", "nets": {"fdn": {"name": "c1 (Foundations)", "net": "121662f4adb1"}, "mh3": {"name": "c1 (Modern Horizons 3)", "net": "52ec412f4921"}}};
 // What the game screen is told about a printed card, from Scryfall's record of it: the same answer as the server's
 // (server/gorged/art.go in the engine: facts, faceFacts, asFaces); test/facts.test.js compares the two.
 'use strict';
@@ -370,6 +370,15 @@ self.battlesphereMade = {"engine": "96c038646713", "bots": ["c1 (Foundations)", 
     });
     log('lesson test finished');
   };
+  // ?parity=FILE plays the recorded games of play/parity (test/parity.js): the bot must be offered and choose what the evaluator did.
+  const parity = async (file) => {
+    await started;
+    const games = await (await realFetch(file, { method: 'POST' })).text(); // a test answers it; a GET would go to the offline cache
+    await new Promise((done) => {
+      benchSays = (s) => (s === null ? done() : log(s));
+      worker.postMessage({ parity: games });
+    });
+  };
   // ?speedtest&copies=N asks whether this device can hold N engines at once, which searching on N cores needs: one
   // more engine at a time is started, and then all of them run the speed test together.
   const copies = async (n) => {
@@ -409,7 +418,7 @@ self.battlesphereMade = {"engine": "96c038646713", "bots": ["c1 (Foundations)", 
     const every = setInterval(post, 3000);
     try {
       const n = +query.get('copies');
-      if (n) await copies(n); else if (query.has('lessontest')) await lessonTest(() => {}, query.get('game')); else await speedTest(() => {});
+      if (query.has('parity')) await parity(query.get('parity')); else if (n) await copies(n); else if (query.has('lessontest')) await lessonTest(() => {}, query.get('game')); else await speedTest(() => {});
     } catch (e) {
       log('speed test failed: ' + e.message);
     }
@@ -964,5 +973,5 @@ self.battlesphereMade = {"engine": "96c038646713", "bots": ["c1 (Foundations)", 
   const query = new URLSearchParams(search);
   if (query.get('set') === 'fdn' || query.get('set') === 'mh3') { settings.set = query.get('set'); save(); }
   boot().catch((e) => fail(e.message));
-  if (query.has('speedtest') || query.has('lessontest')) auto(query);
+  if (query.has('speedtest') || query.has('lessontest') || query.has('parity')) auto(query);
 })();
