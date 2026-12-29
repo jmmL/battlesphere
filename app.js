@@ -1,4 +1,4 @@
-self.battlesphereMade = {"engine": "57a024b333f4", "bots": ["c1 (Foundations)", "c1 (Modern Horizons 3)"], "app": "16e11c707847", "nets": {"fdn": {"name": "c1 (Foundations)", "net": "121662f4adb1"}, "mh3": {"name": "c1 (Modern Horizons 3)", "net": "52ec412f4921"}}};
+self.battlesphereMade = {"engine": "e97f79c8f8b0", "bots": ["355 trial (Foundations)", "355 trial (Modern Horizons 3)"], "app": "6f1ae91de89d", "nets": {"fdn": {"name": "355 trial (Foundations)", "net": "3f3af38897c2"}, "mh3": {"name": "355 trial (Modern Horizons 3)", "net": "bc5c6451eb3d"}}};
 // What the game screen is told about a printed card, from Scryfall's record of it: the same answer as the server's
 // (server/gorged/art.go in the engine: facts, faceFacts, asFaces); test/facts.test.js compares the two.
 'use strict';
@@ -194,7 +194,7 @@ self.battlesphereMade = {"engine": "57a024b333f4", "bots": ["c1 (Foundations)", 
   const bootConfig = () => {
     const q = new URLSearchParams(search);
     const g = saved();
-    before ??= q.has('before') || !!g && g.set === settings.set && (g.decks || 1) === DECKS[g.set] - 1;
+    before ??= q.has('before') || !!g && g.set === settings.set && g.rules === RULES && (g.decks || 1) === DECKS[g.set] - 1;
     return { Set: settings.set, Before: before, TimeLimitMs: settings.limit * 1000, Check: q.has('check'), Trace: q.has('trace'), NoYield: q.has('noyield'), Moves: +q.get('moves') || 0 };
   };
   const boot = async () => {
@@ -447,12 +447,13 @@ self.battlesphereMade = {"engine": "57a024b333f4", "bots": ["c1 (Foundations)", 
   // iOS closes pages in the background, and the game server with them. The page keeps how the game was made and every
   // answered decision; the same request and seed make the same game, and the decisions are played into it again.
   const GAME = 'webapp.game';
-  // Which menu a game is played with, kept in the saved game. 1 (no mark): from before 25 Dec 2026, a person is asked less.
-  // 2: from before c1, whose own seat has two engine switches that change what it is offered and how it pays.
-  const RULES = 3;
+  // Which questions and menus a game is played with, kept in the saved game: an answer is a place in a menu, so in a changed
+  // menu it means another play. 4: every MH3 card (29 Dec 2026), which changed menus of both sets. Raise it with every
+  // engine that changes one; a game with other rules isn't resumed.
+  const RULES = 4;
   // The lobby's decks, by card set: raised when they change, because a seed deals from the list. The server gets the list
   // before (webapp/decks-before) when the saved game began with it. test_battlesphere.py pins these to the folders.
-  const DECKS = { fdn: 2, mh3: 3 };
+  const DECKS = { fdn: 2, mh3: 4 };
   const saved = () => JSON.parse(localStorage.getItem(GAME) || 'null');
   const moves = new Map(); // seed -> the latest decisions, which can arrive before the reply that names the seed
   let current = null;
@@ -559,8 +560,8 @@ self.battlesphereMade = {"engine": "57a024b333f4", "bots": ["c1 (Foundations)", 
     // An address inside an earlier game names a table that no longer exists.
     if (!g || g.set !== settings.set || !g.intents) return location.pathname.startsWith(BASE + '/t/') ? home() : screen();
     // Its seed deals from the lobby it was made in, so it is never replayed on another one.
-    const decks = g.decks || 1, whole = decks === DECKS[g.set] - before;
-    if (!whole && decks >= DECKS[g.set] - 1 && !new URLSearchParams(search).has('before')) return location.reload(); // another tab saved it just now
+    const decks = g.decks || 1, fits = g.rules === RULES, whole = fits && decks === DECKS[g.set] - before;
+    if (fits && !whole && decks >= DECKS[g.set] - 1 && !new URLSearchParams(search).has('before')) return location.reload(); // another tab saved it just now
     const done = (fn) => () => { ask.remove(); fn(); };
     const ask = el('div', { id: 'wa-resume' },
       el('h1', { textContent: 'Battlesphere' }),
@@ -571,7 +572,7 @@ self.battlesphereMade = {"engine": "57a024b333f4", "bots": ["c1 (Foundations)", 
           // There is one bot for a card set, and it may have been replaced since: the server's own is meant.
           g.body = g.body.replace(/"bot_policy":\s*"[^"]*"\s*,?/, '').replace(/,\s*\}$/, '}');
           current = g;
-          worker.postMessage({ resume: { seed: g.seed, intents: g.intents, legacy: !(g.rules >= 2), plain: !(g.rules >= 3) } });
+          worker.postMessage({ resume: { seed: g.seed, intents: g.intents } });
           const reply = await call('POST', '/api/games', g.body), join = JSON.parse(reply).join;
           g.table = tableOf(reply);
           history.replaceState(null, '', BASE + join);
