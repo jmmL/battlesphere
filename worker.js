@@ -68,6 +68,7 @@ async function boot(cfg, from) {
     resume = null;
     return r.intents;
   };
+  self.gorgeResumeBefore = (seed) => !!resume && resume.seed === seed && resume.before; // asked before gorgeResume
   self.gorgeReply = (id, kind, v) => (kind === 'chunk' ? say({ id, kind, v }, [v.buffer]) : say({ id, kind, v }));
 
   const go = new Go();
