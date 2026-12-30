@@ -43,7 +43,7 @@ let game = () => ({}); // the server's record of a match, by its table and numbe
 async function boot(cfg, from) {
   const second = !!from;
   const mem = memfs((line) => say({ log: line }));
-  game = (at) => Object.fromEntries(['json', 'intents', 'events'].map((ext) => [ext, mem.read('/data/' + at + '.' + ext)]));
+  game = (at) => Object.fromEntries(['json', 'intents', 'events', 'undone'].map((ext) => [ext, mem.read('/data/' + at + '.' + ext)]));
   self.fs = mem.fs;
   say({ status: 'Checking the files' });
   const [common, set, engine] = from ? from.lists : await Promise.all(['data/common.json', 'data/' + cfg.Set + '.json', 'engine.json'].map(load.json));
