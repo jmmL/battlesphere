@@ -1,4 +1,4 @@
-self.battlesphereMade = {"engine": "c58d25317576", "bots": ["c2 (Foundations)", "c2 (Modern Horizons 3)"], "app": "0e654a93ea7e", "nets": {"fdn": {"name": "c2 (Foundations)", "net": "3f3af38897c2"}, "mh3": {"name": "c2 (Modern Horizons 3)", "net": "bc5c6451eb3d"}}};
+self.battlesphereMade = {"engine": "c58d25317576", "bots": ["c2 (Foundations)", "c2 (Modern Horizons 3)"], "app": "00c7c6daba3c", "nets": {"fdn": {"name": "c2 (Foundations)", "net": "3f3af38897c2"}, "mh3": {"name": "c2 (Modern Horizons 3)", "net": "bc5c6451eb3d"}}};
 // What the game screen is told about a printed card, from Scryfall's record of it: the same answer as the server's
 // (server/gorged/art.go in the engine: facts, faceFacts, asFaces); test/facts.test.js compares the two.
 'use strict';
@@ -537,6 +537,27 @@ self.battlesphereMade = {"engine": "c58d25317576", "bots": ["c2 (Foundations)", 
     // The steps of a better line still being played out come one by one: they are written every few seconds, and when nobody waits for more.
     if (!old || old.state !== s.lesson.state || !s.lesson.more || Date.now() - s.at > 5000) writeLesson(s);
   };
+  // The engine takes a concession when it next has a choice for the player, and a page closed before that takes the engine
+  // with it. So the page keeps it, before the engine hears of it, and gives it again in the game remade from the save.
+  const conceding = (table) => '/api/tables/' + table + '/matches/' + MATCH + '/concede';
+  // The server refuses until its seats are up, a moment after the table is made.
+  const giveUp = async (table, token) => {
+    const to = conceding(table);
+    for (let i = 0; i < 100; i++) {
+      const r = await engineFetch(new Request(BASE + to, { method: 'POST', headers: { Authorization: 'Bearer ' + token } }), to);
+      if (r.ok) return;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    log('not given up again');
+  };
+  const concede = (table, req, path) => {
+    const g = current?.table === table ? current : null;
+    if (g) { g.conceded = true; store(g); }
+    return engineFetch(req, path).then((r) => {
+      if (g && !r.ok) { delete g.conceded; store(g); }
+      return r;
+    });
+  };
   const tableOf = (reply) => /\/t\/([^/?]+)/.exec(JSON.parse(reply).join)?.[1];
   // The seed is read and written as text: it does not fit a JavaScript number.
   const created = (body, reply) => {
@@ -561,38 +582,45 @@ self.battlesphereMade = {"engine": "c58d25317576", "bots": ["c2 (Foundations)", 
     const g = saved();
     const home = () => { history.replaceState(null, '', BASE + '/'); screen(); };
     // An address inside an earlier game names a table that no longer exists.
-    if (!g || g.set !== settings.set || !g.intents) return location.pathname.startsWith(BASE + '/t/') ? home() : screen();
+    if (!g || g.set !== settings.set || !(g.intents || g.conceded)) return location.pathname.startsWith(BASE + '/t/') ? home() : screen();
     // Its seed deals from the lobby it was made in, so it is never replayed on another one.
     const decks = g.decks || 1, fits = resumable(g), whole = fits && decks === DECKS[g.set] - before;
     if (fits && !whole && decks >= DECKS[g.set] - 1 && !new URLSearchParams(search).has('before')) return location.reload(); // another tab saved it just now
     const done = (fn) => () => { ask.remove(); fn(); };
+    const resume = async () => {
+      splash('Replaying your game');
+      try {
+        // There is one bot for a card set, and it may have been replaced since: the server's own is meant.
+        g.body = g.body.replace(/"bot_policy":\s*"[^"]*"\s*,?/, '').replace(/,\s*\}$/, '}');
+        current = g;
+        worker.postMessage({ resume: { seed: g.seed, intents: g.intents, before: g.rules === RULES_BEFORE } });
+        const reply = await call('POST', '/api/games', g.body), join = JSON.parse(reply).join;
+        g.table = tableOf(reply);
+        if (g.conceded) giveUp(g.table, new URL(join, location.origin).searchParams.get('token')).catch((e) => log('not given up again: ' + e.message));
+        history.replaceState(null, '', BASE + join);
+        log('resumed');
+        screen();
+      } catch (e) {
+        log('resume failed: ' + e.message);
+        localStorage.removeItem(GAME);
+        current = null;
+        home();
+      }
+    };
     const ask = el('div', { id: 'wa-resume' },
       el('h1', { textContent: 'Battlesphere' }),
       el('p', { textContent: whole ? 'You have a game in progress.' : 'Your last game is from an older version and can\'t be resumed.' }),
-      whole ? el('button', { className: 'wa-main', textContent: 'Resume game', onclick: done(async () => {
-        splash('Replaying your game');
-        try {
-          // There is one bot for a card set, and it may have been replaced since: the server's own is meant.
-          g.body = g.body.replace(/"bot_policy":\s*"[^"]*"\s*,?/, '').replace(/,\s*\}$/, '}');
-          current = g;
-          worker.postMessage({ resume: { seed: g.seed, intents: g.intents, before: g.rules === RULES_BEFORE } });
-          const reply = await call('POST', '/api/games', g.body), join = JSON.parse(reply).join;
-          g.table = tableOf(reply);
-          history.replaceState(null, '', BASE + join);
-          log('resumed');
-          screen();
-        } catch (e) {
-          log('resume failed: ' + e.message);
-          localStorage.removeItem(GAME);
-          current = null;
-          home();
-        }
-      }) }) : '',
+      whole ? el('button', { className: 'wa-main', textContent: 'Resume game', onclick: done(resume) }) : '',
       el('button', { textContent: whole ? 'Discard it and start again' : 'Start again', onclick: done(() => {
         localStorage.removeItem(GAME);
         if (before) location.assign(BASE + '/'); else home(); // with the lobby as it is now
       }) }));
-    const show = () => { splash(null); document.body.append(ask); };
+    // A game given up is not asked about: it is remade to end. Once only: should that not get there (no memory, or the
+    // history refuses the game), the next start asks, so that the game can be discarded.
+    const show = () => {
+      if (g.conceded && whole && !g.remade) { g.remade = true; store(g); return resume(); }
+      splash(null); document.body.append(ask);
+    };
     if (document.body) show(); else addEventListener('DOMContentLoaded', show);
   };
 
@@ -650,6 +678,8 @@ self.battlesphereMade = {"engine": "c58d25317576", "bots": ["c2 (Foundations)", 
       const p = u.pathname.slice(BASE.length);
       // While the stream reopens under a seat token, subscribes name the old session; the new one resubscribes.
       if (p === '/api/subscribe' && reseating) return Promise.resolve(new Response(null, { status: 204 }));
+      const given = /^\/api\/tables\/([^/]+)\/matches\/\d+\/concede$/.exec(p);
+      if (given && req.method === 'POST') return concede(given[1], req, p + u.search);
       if (p === '/art/named') return cards.art(u.searchParams.get('exact'));
       if (p === '/art/token') return cards.tokenArt(u.searchParams);
       if (p === '/cards/named') return cards.text(u.searchParams.get('exact'));
