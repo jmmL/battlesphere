@@ -1,7 +1,7 @@
 // Offline: the app's own files are cached when first fetched; card images are kept in a cache of their own, which a
 // new version of the app does not throw away.
 'use strict';
-const APP = 'app-d0a3dd88a1a6';
+const APP = 'app-b3ab5d72b619';
 const ART = 'card-images';
 const base = new URL('./', self.location).pathname;
 

@@ -1,4 +1,4 @@
-self.battlesphereMade = {"engine": "43656c71637f", "bots": ["c2 (Foundations)", "c2 (Modern Horizons 3)"], "app": "fbaf32a33861", "nets": {"fdn": {"name": "c2 (Foundations)", "net": "3f3af38897c2"}, "mh3": {"name": "c2 (Modern Horizons 3)", "net": "bc5c6451eb3d"}}};
+self.battlesphereMade = {"engine": "fc7b60d1d328", "bots": ["c2 (Foundations)", "c2 (Modern Horizons 3)"], "app": "7b113ada73d8", "nets": {"fdn": {"name": "c2 (Foundations)", "net": "3f3af38897c2"}, "mh3": {"name": "c2 (Modern Horizons 3)", "net": "bc5c6451eb3d"}}};
 // What the game screen is told about a printed card, from Scryfall's record of it: the same answer as the server's
 // (server/gorged/art.go in the engine: facts, faceFacts, asFaces); test/facts.test.js compares the two.
 'use strict';
