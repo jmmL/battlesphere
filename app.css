@@ -1,12 +1,12 @@
 /* The app's own screens, in the game screen's colours. Those are repeated here because the loading screen is up before the game's styles. */
-#wa-splash,#wa-resume,#wa-panel,#wa-gear{--bg:#20292d;--card:#29343a;--field:#334047;--line:#46555d;--text:#f1f4f4;--dim:#adb8bc;--main:#e9eeee;box-sizing:border-box;color:var(--text);font:16px/1.4 'IBM Plex Sans',system-ui,sans-serif}
+#wa-splash,#wa-resume,#wa-panel,#wa-gear{--bg:#1d2b2e;--card:#26373b;--field:#30454a;--line:#446066;--text:#f1f4f4;--dim:#adb8bc;--main:#e9eeee;box-sizing:border-box;color:var(--text);font:16px/1.4 'IBM Plex Sans',system-ui,sans-serif}
 #wa-splash,#wa-resume{position:fixed;inset:0;z-index:10000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.9rem;padding:2rem;background:var(--bg);text-align:center}
 #wa-splash[hidden],#wa-panel[hidden]{display:none}
 #wa-splash h1,#wa-resume h1{margin:0;font:600 2rem/1.1 'IBM Plex Sans',system-ui,sans-serif}
 #wa-splash p,#wa-resume p{margin:0 0 .5rem;color:var(--dim)}
 #wa-resume button,#wa-panel button,#wa-panel select{min-height:44px;padding:0 .9rem;border:1px solid var(--line);border-radius:8px;background:var(--field);color:var(--text);font:inherit}
 #wa-resume button{width:min(20rem,100%)}
-#wa-resume .wa-main{min-height:52px;border-color:var(--main);background:var(--main);color:#182024;font-weight:600}
+#wa-resume .wa-main{min-height:52px;border-color:var(--main);background:var(--main);color:#142023;font-weight:600}
 /* Feedback has nowhere to send to here. */
 .feedback-badge,[data-menu-feedback]{display:none!important}
 /* In the lobby the settings button stands in a corner; at a table it is in the game's own menu instead. */
@@ -24,7 +24,7 @@ html[data-form=short] #wa-gear{top:8px;bottom:auto}
 #wa-panel textarea{box-sizing:border-box;width:100%;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--dim);font:12px/1.4 'IBM Plex Sans',system-ui,sans-serif}
 #wa-panel .wa-note{margin:0;color:var(--dim);font-size:12px}
 #wa-panel .wa-note:empty{display:none}
-#wa-notice{--card:#29343a;--field:#334047;--line:#46555d;--text:#f1f4f4;position:fixed;left:50%;transform:translateX(-50%);bottom:calc(12px + env(safe-area-inset-bottom));z-index:9001;box-sizing:border-box;width:min(26rem,calc(100vw - 24px));display:flex;flex-wrap:wrap;gap:.5rem;padding:.75rem;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--text);font:14px/1.4 'IBM Plex Sans',system-ui,sans-serif;box-shadow:0 4px 20px #0008}
+#wa-notice{--card:#26373b;--field:#30454a;--line:#446066;--text:#f1f4f4;position:fixed;left:50%;transform:translateX(-50%);bottom:calc(12px + env(safe-area-inset-bottom));z-index:9001;box-sizing:border-box;width:min(26rem,calc(100vw - 24px));display:flex;flex-wrap:wrap;gap:.5rem;padding:.75rem;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--text);font:14px/1.4 'IBM Plex Sans',system-ui,sans-serif;box-shadow:0 4px 20px #0008}
 #wa-notice p{flex:1 0 100%;margin:0}
 #wa-notice button{flex:1;min-height:44px;border:1px solid var(--line);border-radius:8px;background:var(--field);color:var(--text);font:inherit}
 body:not(:has(main.overview)) #wa-notice{display:none}
