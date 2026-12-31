@@ -1,4 +1,4 @@
-self.battlesphereMade = {"engine": "fc7b60d1d328", "bots": ["c2 (Foundations)", "c2 (Modern Horizons 3)"], "app": "7b113ada73d8", "nets": {"fdn": {"name": "c2 (Foundations)", "net": "3f3af38897c2"}, "mh3": {"name": "c2 (Modern Horizons 3)", "net": "bc5c6451eb3d"}}};
+self.battlesphereMade = {"engine": "fc7b60d1d328", "bots": ["c2 (Foundations)", "c2 (Modern Horizons 3)"], "app": "31b1d05ca772", "nets": {"fdn": {"name": "c2 (Foundations)", "net": "3f3af38897c2"}, "mh3": {"name": "c2 (Modern Horizons 3)", "net": "bc5c6451eb3d"}}, "share": {"url": "https://battlesphere-games.battlesphere.workers.dev", "askInEU": false}};
 // What the game screen is told about a printed card, from Scryfall's record of it: the same answer as the server's
 // (server/gorged/art.go in the engine: facts, faceFacts, asFaces); test/facts.test.js compares the two.
 'use strict';
@@ -33,7 +33,7 @@ self.battlesphereMade = {"engine": "fc7b60d1d328", "bots": ["c2 (Foundations)", 
   const api = { VERSION, slim, facts, faceOf };
   if (typeof module !== 'undefined') module.exports = api; else self.webappFacts = api;
 })();
-// The history of finished games, kept in the browser's own storage on this device. Nothing here is sent anywhere.
+// The history of finished games, kept in the browser's own storage on this device. What is sent of a game is in share.js.
 // A game is a line of facts (what the History page counts) and its record: how it was made, every answer, and the events,
 // as the Mac's server writes them to data-aline/<table>/1.{json,intents,events}. A lesson is what one search for a turning
 // point found or didn't, with the positions it shows, so that it can be opened again without another search.
@@ -124,6 +124,11 @@ self.battlesphereMade = {"engine": "fc7b60d1d328", "bots": ["c2 (Foundations)", 
     lessons: () => tx(['lessons'], 'readonly', (s) => s.getAll()),
     // lines are a kept lesson's own, with the board at each step.
     lines: async (game, turn) => { const x = await tx(['positions'], 'readonly', (s) => s.get([game, turn])); return x ? JSON.parse(await unpack(x)) : null; },
+    // game is one game's line of facts and its record.
+    async game(id) {
+      const [row, x] = [await tx(['games'], 'readonly', (s) => s.get(id)), await tx(['records'], 'readonly', (s) => s.get(id))];
+      return row && x ? { row, record: JSON.parse(await unpack(x)) } : null;
+    },
     count: () => tx(['games'], 'readonly', (s) => s.count()),
     // file is everything, as the parts of a JSON file, made game by game: import can tell games apart by their ids.
     async file() {
@@ -140,6 +145,105 @@ self.battlesphereMade = {"engine": "fc7b60d1d328", "bots": ["c2 (Foundations)", 
   };
   if (typeof module !== 'undefined') module.exports = { facts, merge, gist };
   else self.gameHistory = { ...history, merge };
+})();
+// Sends finished games to the service in play/share. Players can turn that off, except where no law asks for it (noSwitch). A game waits here until it has
+// arrived; whatever fails is left for the next start, the next game or the next time the phone is online, and nothing in a
+// game waits for it. Only games that end after the notice has been on the screen are sent.
+'use strict';
+(() => {
+  const KEY = 'webapp.share', SETTLED = 60_000, OLD = 30 * 86_400_000, MOST = 100;
+  const FACTS = ['format', 'set', 'decks', 'result', 'conceded', 'onPlay', 'turns', 'mulligans', 'botMulligans', 'deck', 'botDeck', 'bot'];
+  const MADE = ['engine', 'app', 'net', 'botName', 'limit'];
+  const pick = (x, keys) => Object.fromEntries(keys.map((k) => [k, x[k]]));
+
+  // message is a game as it is sent: chosen fields only, without times. row and record: as the history keeps them.
+  const message = (item, row, record) => ({
+    ...pick(row, FACTS), id: item.id, resumed: item.resumed, made: pick(row, MADE), record,
+    ...(row.began && { began: pick(row.began, MADE) }), ...(item.ticket && { ticket: item.ticket }),
+  });
+
+  // fixed: the player gets no switch. Who turned sharing off elsewhere keeps both the switch and the no.
+  const make = ({ url, ask, fixed, fetch, store, read, log, now = Date.now }) => {
+    let mem = {}, no = false; // no: turned off since the page opened, also when the storage refuses to keep that
+    const state = () => { try { return JSON.parse(store.getItem(KEY)) || {}; } catch { return mem; } };
+    const change = (fn) => { mem = state(); fn(mem); try { store.setItem(KEY, JSON.stringify(mem)); } catch (e) { log('sharing not kept: ' + e.message); } };
+    const on = () => !!url && !no && !state().off;
+    const active = () => on() && !!(ask ? state().yes : state().told); // ask: nothing before a yes
+    const post = async (path, body) => fetch(url + path, { method: 'POST', body, credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout?.(20_000) });
+
+    // A ticket is fetched ahead, so that a new game never waits: number.seed.last day.signature.
+    const usable = (t) => !!t && +t.split('.')[2] * 86_400_000 > now() + OLD;
+    let asking;
+    const ahead = () => {
+      if (!active() || usable(state().ticket)) return asking;
+      return asking ||= post('/ticket').then(async (r) => {
+        const t = r.ok ? await r.text() : '';
+        if (/^[0-9a-f]{24}\.\d{1,20}\.\d+\.[0-9a-f]{64}$/.test(t)) change((s) => { if (!s.off) s.ticket = t; });
+      }).catch(() => {}).finally(() => { asking = null; });
+    };
+
+    let sending;
+    const send = () => (sending ||= (async () => {
+      for (const item of state().waiting || []) {
+        if (!active()) return;
+        if (now() - item.at < SETTLED) continue; // the last answer may still be taken back, and the game go on
+        let done = now() - item.at > OLD;
+        if (!done) {
+          let kept;
+          try { kept = await read(item.game); } catch (e) { log('not read: ' + (e?.message || e)); continue; }
+          if (kept) {
+            const packed = new Blob([JSON.stringify(message(item, kept.row, kept.record))]).stream().pipeThrough(new CompressionStream('gzip'));
+            const body = await new Response(packed).arrayBuffer();
+            if (!active()) return;
+            const r = await post('/game', body);
+            if (r.status >= 500 && r.status !== 503) { log('the service fails on a game: ' + r.status); continue; }
+            if (!r.ok && (r.status === 503 || r.status === 429 || r.status === 408)) throw new Error('the service says ' + r.status);
+            log(r.ok ? 'game shared' : 'game not taken: ' + r.status);
+          }
+          done = true;
+        }
+        if (done) change((s) => { s.waiting = (s.waiting || []).filter((x) => x.id !== item.id || x.at !== item.at); });
+      }
+    })().catch((e) => log('sharing waits: ' + (e?.message || e))).finally(() => { sending = null; }));
+
+    return {
+      on: () => (ask ? active() : on()), ahead, send, first: !!ask, choice: () => !!ask || !fixed || !on(),
+      asks: () => on() && !state().answered,
+      seen: () => { change((s) => { s.told = true; }); ahead(); },
+      set: (yes) => { no = !yes; change((s) => { s.told = s.answered = true; if (yes) { s.yes = true; delete s.off; } else { s.off = true; delete s.yes; delete s.waiting; delete s.ticket; } }); },
+      // deal puts the ticket's seed into a request for a new game; taken gives the ticket to the game made with it.
+      deal: (body) => {
+        const t = active() && state().ticket;
+        return usable(t) && /^\s*\{\s*"/.test(body) && !('seed' in JSON.parse(body)) ? body.replace('{', '{"seed":' + t.split('.')[1] + ',') : body;
+      },
+      taken: (seed) => {
+        const t = active() && state().ticket;
+        if (!t || t.split('.')[1] !== seed) return undefined;
+        change((s) => { delete s.ticket; });
+        ahead();
+        return t;
+      },
+      // finished: a game has been put into the history. One with a pasted decklist stays here: a list can hold anything.
+      finished: (game, g) => {
+        if (!active() || typeof CompressionStream === 'undefined' || JSON.parse(g.body).decks) return;
+        // The same name if its end is taken back and it ends again: the service keeps the first it gets.
+        const { ticket, resumed = [] } = g, id = g.shared ||= [...crypto.getRandomValues(new Uint8Array(12))].map((x) => x.toString(16).padStart(2, '0')).join('');
+        change((s) => { s.waiting = [...(s.waiting || []).filter((x) => x.game !== game), { id, game, ticket, resumed, at: now() }].slice(-MOST); });
+        setTimeout(send, SETTLED + 1000);
+      },
+    };
+  };
+  // inEU: whether the device's clock is set to a place in the EU or the EEA, where the law wants a yes before games are sent. The
+  // clock is read here and not sent.
+  const OUTSIDE = /^Europe\/(Belfast|Belgrade|Chisinau|Guernsey|Isle_of_Man|Istanbul|Jersey|Kaliningrad|Kiev|Kirov|Kyiv|London|Minsk|Moscow|Podgorica|Samara|Sarajevo|Saratov|Simferopol|Skopje|Tirane|Tiraspol|Ulyanovsk|Uzhgorod|Volgograd|Zaporozhye|Zurich)$/;
+  const inEU = (zone = Intl.DateTimeFormat().resolvedOptions().timeZone) => (/^Europe\//.test(zone) && !OUTSIDE.test(zone))
+    || /^(Atlantic\/(Azores|Canary|Madeira|Reykjavik)|Asia\/(Famagusta|Nicosia)|Africa\/Ceuta|Arctic\/Longyearbyen|America\/(Cayenne|Guadeloupe|Marigot|Martinique)|Indian\/(Mayotte|Reunion))$/.test(zone);
+  // noSwitch: whether the device's clock is set to a place in the US, Canada, Australia or New Zealand, where we found no law that wants a
+  // way to turn sharing off (play/share/README.md). Any other place, or a clock that doesn't say, keeps the switch.
+  const FREE = /^(Australia\/\w+|Antarctica\/Macquarie|Pacific\/(Auckland|Chatham|Honolulu)|America\/(Adak|Anchorage|Atikokan|Atka|Blanc-Sablon|Boise|Cambridge_Bay|Chicago|Coral_Harbour|Creston|Dawson|Dawson_Creek|Denver|Detroit|Edmonton|Fort_Nelson|Fort_Wayne|Glace_Bay|Goose_Bay|Halifax|Indiana\/\w+|Indianapolis|Inuvik|Iqaluit|Juneau|Kentucky\/\w+|Knox_IN|Los_Angeles|Louisville|Menominee|Metlakatla|Moncton|Montreal|New_York|Nipigon|Nome|North_Dakota\/\w+|Pangnirtung|Phoenix|Rainy_River|Rankin_Inlet|Regina|Resolute|Shiprock|Sitka|St_Johns|Swift_Current|Thunder_Bay|Toronto|Vancouver|Whitehorse|Winnipeg|Yakutat|Yellowknife))$/;
+  const noSwitch = (zone = Intl.DateTimeFormat().resolvedOptions().timeZone) => FREE.test(zone);
+  if (typeof module !== 'undefined') module.exports = { make, message, inEU, noSwitch };
+  else self.gameShare = { make, inEU, noSwitch };
 })();
 // The page's side of the web app. It runs before the game screen's own script: it starts the engine worker, carries
 // the screen's requests to it (fetch and EventSource never leave the device), answers card lookups from the phone's
@@ -427,8 +531,10 @@ self.battlesphereMade = {"engine": "fc7b60d1d328", "bots": ["c2 (Foundations)", 
     post();
   };
   const screen = () => {
+    share.ahead();
+    share.send();
     const s = el('script', { type: 'module', src: BASE + '/' + document.querySelector('meta[name="webapp-screen"]').content });
-    s.onload = () => splash(null);
+    s.onload = () => { splash(null); tell(); };
     s.onerror = () => fail('the game screen did not load');
     if (document.body) document.head.append(s); else addEventListener('DOMContentLoaded', () => document.head.append(s));
   };
@@ -473,6 +579,8 @@ self.battlesphereMade = {"engine": "fc7b60d1d328", "bots": ["c2 (Foundations)", 
   const kept = new Map(); // table -> the game's id in the history, for its lessons
   const unsaved = new Map(); // games the storage refused, by id: tried again when the page comes back into view, and by Settings
   const made = () => ({ engine: self.battlesphereMade?.engine, app: self.battlesphereMade?.app, net: self.battlesphereMade?.nets[settings.set]?.net, botName: self.battlesphereMade?.nets[settings.set]?.name, limit: settings.limit });
+  const SHARE = navigator.webdriver ? null : self.battlesphereMade?.share; // a browser driven by a program shares nothing
+  const share = gameShare.make({ url: SHARE?.url, ask: SHARE?.askInEU && gameShare.inEU(), fixed: gameShare.noSwitch(), fetch: realFetch, store: localStorage, read: gameHistory.game, log });
   const waiting = new Map(); // asks for a record, by table and match
   const recorded = ({ record, files }) => { waiting.get(record)?.(files); waiting.delete(record); };
   const recordOf = async (table, wanted) => { // the server writes the end a moment after it says that the game is over
@@ -488,6 +596,7 @@ self.battlesphereMade = {"engine": "fc7b60d1d328", "bots": ["c2 (Foundations)", 
     await gameHistory.add(about, files);
     unsaved.delete(about.id);
     kept.set(g.table, about.id);
+    try { share.finished(about.id, g); } catch (e) { log('not shared: ' + e.message); }
     if (saved()?.seed === g.seed) localStorage.removeItem(GAME);
     log('kept in the history');
   };
@@ -527,6 +636,7 @@ self.battlesphereMade = {"engine": "fc7b60d1d328", "bots": ["c2 (Foundations)", 
   };
   const writeLessons = () => { for (const s of searches.values()) writeLesson(s); };
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') writeLessons(); else retry(); });
+  addEventListener('online', () => { share.ahead(); share.send(); });
   const heard = (table, query, answer) => {
     const game = kept.get(table), turn = +query.get('turn') || 0, key = table + ' ' + turn;
     if (query.has('ready') || query.has('chances') || !game) return;
@@ -565,7 +675,7 @@ self.battlesphereMade = {"engine": "fc7b60d1d328", "bots": ["c2 (Foundations)", 
     if (!seed) return;
     const request = body.replace(/"seed":\s*\d+\s*,?/, '').replace(/^\s*\{/, '{"seed":' + seed + ',').replace(/,\s*\}$/, '}');
     const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8); // names the game in the history
-    current = { id, started: new Date().toISOString(), made: made(), table: tableOf(reply), rules: RULES, decks: DECKS[settings.set] - before, set: settings.set, seed, body: request, intents: moves.get(seed) || '' };
+    current = { id, started: new Date().toISOString(), made: made(), table: tableOf(reply), rules: RULES, decks: DECKS[settings.set] - before, set: settings.set, seed, body: request, intents: moves.get(seed) || '', ticket: share.taken(seed) };
     store(current);
   };
   const call = (method, path, body) => new Promise((resolve, reject) => {
@@ -592,6 +702,7 @@ self.battlesphereMade = {"engine": "fc7b60d1d328", "bots": ["c2 (Foundations)", 
       try {
         // There is one bot for a card set, and it may have been replaced since: the server's own is meant.
         g.body = g.body.replace(/"bot_policy":\s*"[^"]*"\s*,?/, '').replace(/,\s*\}$/, '}');
+        g.resumed = [...(g.resumed || []), JSON.parse(g.intents || '[]').length]; // from there on its bot has new imagined worlds
         current = g;
         worker.postMessage({ resume: { seed: g.seed, intents: g.intents, before: g.rules === RULES_BEFORE } });
         const reply = await call('POST', '/api/games', g.body), join = JSON.parse(reply).join;
@@ -641,6 +752,7 @@ self.battlesphereMade = {"engine": "fc7b60d1d328", "bots": ["c2 (Foundations)", 
         location.assign(BASE + '/');
       });
     }
+    if (req.method === 'POST' && path === '/api/games') body = share.deal(body);
     let out, stop, done = false;
     const stream = new ReadableStream({ start(c) { out = c; }, cancel() { done = true; stop(); } });
     stop = send(req.method, path, Object.fromEntries(req.headers), body, (kind, v) => {
@@ -912,6 +1024,10 @@ self.battlesphereMade = {"engine": "fc7b60d1d328", "bots": ["c2 (Foundations)", 
     splashEl.hidden = text === null;
     splashEl.querySelector('p').textContent = text || '';
   };
+  const SHARED = 'Sent after each game: both decks, every move (undone ones too), the result, the bot\'s time limit, where the game was resumed, and the versions of game and bot. Used only to improve the bot: '
+    + 'to find its mistakes and see how often it wins. No name, account, device number or time of day. Cloudflare stores the games and sees your IP address as they arrive; '
+    + 'we don\'t keep it. Games are deleted within a year. Those with a pasted decklist, and those from before the notice, are not sent.';
+  let tell = () => {}; // the notice that games are shared, in the lobby until it is answered
   const draw = () => {
     splashEl = el('div', { id: 'wa-splash' }, el('h1', { textContent: 'Battlesphere' }), el('p', {}));
     splash(pending);
@@ -963,6 +1079,20 @@ self.battlesphereMade = {"engine": "fc7b60d1d328", "bots": ["c2 (Foundations)", 
       file = null;
       countGames();
     };
+    const choice = share.choice();
+    const sharing = !SHARE?.url ? [] : [
+      choice ? select('Share finished games', [['on', 'on'], ['off', 'off']], share.on() ? 'on' : 'off', (v) => { share.set(v === 'on'); notice.remove(); share.ahead(); })
+        : el('p', { textContent: 'Finished games are shared' }),
+      el('p', { className: 'wa-note', id: 'wa-shared', textContent: SHARED })];
+    const notice = el('div', { id: 'wa-notice', role: 'status' },
+      el('p', { textContent: (share.first ? 'Share your finished games to improve the bot?' : 'Your finished games are now shared to improve the bot:') + (share.first ? ' Decks' : ' decks') + ', moves and result. No name or account.' }),
+      ...[['Details', () => show(true)], ...(choice ? [['Don\'t share', () => answer(false)]] : []), [share.first ? 'Share' : 'OK', () => answer(true)]].map(([t, fn]) => el('button', { textContent: t, onclick: fn })));
+    const answer = (yes) => { share.set(yes); notice.remove(); if (choice && sharing[0]) sharing[0].querySelector('select').value = yes ? 'on' : 'off'; };
+    tell = () => {
+      if (!share.asks()) return;
+      document.body.append(notice);
+      new IntersectionObserver((seen, o) => { if (seen.some((x) => x.isIntersecting)) { o.disconnect(); share.seen(); } }).observe(notice);
+    };
     const refused = el('p', { className: 'wa-note', role: 'status' });
     const countGames = () => gameHistory.count().then((n) => {
       send.textContent = 'Export games (' + n + ')';
@@ -993,7 +1123,7 @@ self.battlesphereMade = {"engine": "fc7b60d1d328", "bots": ["c2 (Foundations)", 
       select('Second engine', [['on', 'on (faster)'], ['off', 'off (less memory)']], settings.second, (v) => { settings.second = v; save(); location.assign(BASE + '/'); }),
       el('p', { className: 'wa-note', textContent: 'The second engine uses another core for the same moves. It turns itself off if the page runs out of memory.' }),
       el('p', { className: 'wa-note', textContent: 'A time limit makes the bot weaker by an amount not yet measured. Changing a setting reloads the app; changing the first two ends the current game.' }),
-      send, refused, dl, tester('Speed test (2 to 3 minutes)', speedTest), tester('Turning point test (up to 10 minutes)', async (say) => { await lessonTest(say); await lessonTest(say, 'none'); }), got, copy, text,
+      ...sharing, send, refused, dl, tester('Speed test (2 to 3 minutes)', speedTest), tester('Turning point test (up to 10 minutes)', async (say) => { await lessonTest(say); await lessonTest(say, 'none'); }), got, copy, text,
       el('p', { className: 'wa-note', textContent: 'Unofficial fan content, not approved or endorsed by Wizards of the Coast. Card images and text come from Scryfall. Portions of the materials used are property of Wizards of the Coast.' }));
     const gear = el('button', { id: 'wa-gear', textContent: (settings.set === 'mh3' ? 'Modern Horizons 3' : 'Foundations') + ' ⚙', ariaLabel: 'App settings' });
     gear.dataset.appSettings = ''; // the game's own menu finds the button by this and offers it there
