@@ -1,4 +1,4 @@
-self.battlesphereMade = {"engine": "532043887084", "bots": ["c2 (Foundations)", "c2 (Modern Horizons 3)"], "app": "20656efa257b", "nets": {"fdn": {"name": "c2 (Foundations)", "net": "3f3af38897c2"}, "mh3": {"name": "c2 (Modern Horizons 3)", "net": "bc5c6451eb3d"}}, "share": {"url": "https://battlesphere-games.battlesphere.workers.dev", "askInEU": false}};
+self.battlesphereMade = {"engine": "30c10198d2d5", "bots": ["c2 (Foundations)", "c2 (Modern Horizons 3)"], "app": "4aee0d0bf717", "nets": {"fdn": {"name": "c2 (Foundations)", "net": "3f3af38897c2"}, "mh3": {"name": "c2 (Modern Horizons 3)", "net": "bc5c6451eb3d"}}, "share": {"url": "https://battlesphere-games.battlesphere.workers.dev", "askInEU": false}};
 // What the game screen is told about a printed card, from Scryfall's record of it: the same answer as the server's
 // (server/gorged/art.go in the engine: facts, faceFacts, asFaces); test/facts.test.js compares the two.
 'use strict';
@@ -556,11 +556,11 @@ self.battlesphereMade = {"engine": "532043887084", "bots": ["c2 (Foundations)", 
   const GAME = 'webapp.game';
   // Which questions and menus a game is played with, kept in the saved game: an answer is a place in a menu, so in a changed
   // menu it means another play. 4: every MH3 card (29 Dec 2026), which changed menus of both sets. 5: the engine's payment
-  // planner (30 Dec 2026). Raise it with every engine that changes one; a game with other rules isn't resumed, but for those of
-  // RULES_BEFORE, which the engine goes on with as they began (webapp/go/keep.go): without the planner.
-  const RULES = 5;
-  const RULES_BEFORE = 4;
-  const resumable = (g) => g.rules === RULES || g.rules === RULES_BEFORE;
+  // planner (30 Dec 2026). 6: costs that pick several cards, such as two sacrifices (31 Dec 2026). Raise it with every engine
+  // that changes one; a game with other rules isn't resumed. A saved game with noSolver goes on without the planner
+  // (webapp/go/keep.go); only test/combat-target-save.json, saved before there was one, has it.
+  const RULES = 6;
+  const resumable = (g) => g.rules === RULES;
   // The lobby's decks, by card set: raised when they change, because a seed deals from the list. The server gets the list
   // before (webapp/decks-before) when the saved game began with it. test_battlesphere.py pins these to the folders.
   const DECKS = { fdn: 3, mh3: 5 };
@@ -706,7 +706,7 @@ self.battlesphereMade = {"engine": "532043887084", "bots": ["c2 (Foundations)", 
         g.body = g.body.replace(/"bot_policy":\s*"[^"]*"\s*,?/, '').replace(/,\s*\}$/, '}');
         g.resumed = [...(g.resumed || []), JSON.parse(g.intents || '[]').length]; // from there on its bot has new imagined worlds
         current = g;
-        worker.postMessage({ resume: { seed: g.seed, intents: g.intents, times: g.times, before: g.rules === RULES_BEFORE } });
+        worker.postMessage({ resume: { seed: g.seed, intents: g.intents, times: g.times, before: !!g.noSolver } });
         const reply = await call('POST', '/api/games', g.body), join = JSON.parse(reply).join;
         g.table = tableOf(reply);
         if (g.conceded) giveUp(g.table, new URL(join, location.origin).searchParams.get('token')).catch((e) => log('not given up again: ' + e.message));
