@@ -43,7 +43,7 @@ let game = () => ({}); // the server's record of a match, by its table and numbe
 async function boot(cfg, from) {
   const second = !!from;
   const mem = memfs((line) => say({ log: line }));
-  game = (at) => Object.fromEntries(['json', 'intents', 'events', 'undone'].map((ext) => [ext, mem.read('/data/' + at + '.' + ext)]));
+  game = (at) => Object.fromEntries(['json', 'intents', 'events', 'undone', 'times'].map((ext) => [ext, mem.read('/data/' + at + '.' + ext)]));
   self.fs = mem.fs;
   say({ status: 'Checking the files' });
   const [common, set, engine] = from ? from.lists : await Promise.all(['data/common.json', 'data/' + cfg.Set + '.json', 'engine.json'].map(load.json));
@@ -62,10 +62,14 @@ async function boot(cfg, from) {
   self.gorgeReady = () => { if (second) { listen(); mem.drop(() => true); } say({ ready: true }); };
   self.gorgeSecondOff = (why) => say({ secondOff: why });
   self.gorgeSave = (seed, intents) => say({ save: { seed, intents } });
+  self.gorgeSaveTimes = (seed, times) => say({ times: { seed, times } });
+  let times = ''; // of the game that is being made again: asked for after its answers
+  self.gorgeResumeTimes = () => { const t = times; times = ''; return t; };
   self.gorgeResume = (seed) => {
     const r = resume;
     if (!r || r.seed !== seed) return '';
     resume = null;
+    times = r.times || '';
     return r.intents;
   };
   self.gorgeResumeBefore = (seed) => !!resume && resume.seed === seed && resume.before; // asked before gorgeResume

@@ -1,4 +1,4 @@
-self.battlesphereMade = {"engine": "1bbc6792d8d2", "bots": ["c2 (Foundations)", "c2 (Modern Horizons 3)"], "app": "db56aba736ff", "nets": {"fdn": {"name": "c2 (Foundations)", "net": "3f3af38897c2"}, "mh3": {"name": "c2 (Modern Horizons 3)", "net": "bc5c6451eb3d"}}, "share": {"url": "https://battlesphere-games.battlesphere.workers.dev", "askInEU": false}};
+self.battlesphereMade = {"engine": "532043887084", "bots": ["c2 (Foundations)", "c2 (Modern Horizons 3)"], "app": "20656efa257b", "nets": {"fdn": {"name": "c2 (Foundations)", "net": "3f3af38897c2"}, "mh3": {"name": "c2 (Modern Horizons 3)", "net": "bc5c6451eb3d"}}, "share": {"url": "https://battlesphere-games.battlesphere.workers.dev", "askInEU": false}};
 // What the game screen is told about a printed card, from Scryfall's record of it: the same answer as the server's
 // (server/gorged/art.go in the engine: facts, faceFacts, asFaces); test/facts.test.js compares the two.
 'use strict';
@@ -328,6 +328,7 @@ self.battlesphereMade = {"engine": "1bbc6792d8d2", "bots": ["c2 (Foundations)", 
       else if (d.log !== undefined) log(d.log);
       else if (d.ready) { isReady = true; log('ready'); ready(); offerGame(); wantSecond(); }
       else if (d.save) keep(d.save);
+      else if (d.times) timed.set(d.times.seed, d.times.times);
       else if (d.record) recorded(d);
       else if (d.shared) startSecond(d.shared);
       else if (d.secondOff) endSecond('ended: ' + d.secondOff);
@@ -565,12 +566,13 @@ self.battlesphereMade = {"engine": "1bbc6792d8d2", "bots": ["c2 (Foundations)", 
   const DECKS = { fdn: 3, mh3: 5 };
   const saved = () => JSON.parse(localStorage.getItem(GAME) || 'null');
   const moves = new Map(); // seed -> the latest decisions, which can arrive before the reply that names the seed
+  const timed = new Map(); // seed -> when each of them was made, told just before them (the engine's server/host/times.go)
   let current = null;
   const store = (g) => { try { localStorage.setItem(GAME, JSON.stringify(g)); } catch (e) { log('not saved: ' + e.message); } };
   const keep = ({ seed, intents }) => {
     moves.set(seed, intents);
     if (current?.seed !== seed) return;
-    if (intents) { endings.delete(current); store(Object.assign(current, { intents })); } else finishing = over(current);
+    if (intents) { endings.delete(current); store(Object.assign(current, { intents, times: timed.get(seed) })); } else finishing = over(current);
   };
   // A finished game goes into the history on this device (history.js), and only then stops being the game in progress.
   const MATCH = 1; // a table here plays one
@@ -675,7 +677,7 @@ self.battlesphereMade = {"engine": "1bbc6792d8d2", "bots": ["c2 (Foundations)", 
     if (!seed) return;
     const request = body.replace(/"seed":\s*\d+\s*,?/, '').replace(/^\s*\{/, '{"seed":' + seed + ',').replace(/,\s*\}$/, '}');
     const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8); // names the game in the history
-    current = { id, started: new Date().toISOString(), made: made(), table: tableOf(reply), rules: RULES, decks: DECKS[settings.set] - before, set: settings.set, seed, body: request, intents: moves.get(seed) || '', ticket: share.taken(seed) };
+    current = { id, started: new Date().toISOString(), made: made(), table: tableOf(reply), rules: RULES, decks: DECKS[settings.set] - before, set: settings.set, seed, body: request, intents: moves.get(seed) || '', times: timed.get(seed), ticket: share.taken(seed) };
     store(current);
   };
   const call = (method, path, body) => new Promise((resolve, reject) => {
@@ -704,7 +706,7 @@ self.battlesphereMade = {"engine": "1bbc6792d8d2", "bots": ["c2 (Foundations)", 
         g.body = g.body.replace(/"bot_policy":\s*"[^"]*"\s*,?/, '').replace(/,\s*\}$/, '}');
         g.resumed = [...(g.resumed || []), JSON.parse(g.intents || '[]').length]; // from there on its bot has new imagined worlds
         current = g;
-        worker.postMessage({ resume: { seed: g.seed, intents: g.intents, before: g.rules === RULES_BEFORE } });
+        worker.postMessage({ resume: { seed: g.seed, intents: g.intents, times: g.times, before: g.rules === RULES_BEFORE } });
         const reply = await call('POST', '/api/games', g.body), join = JSON.parse(reply).join;
         g.table = tableOf(reply);
         if (g.conceded) giveUp(g.table, new URL(join, location.origin).searchParams.get('token')).catch((e) => log('not given up again: ' + e.message));
@@ -961,22 +963,24 @@ self.battlesphereMade = {"engine": "1bbc6792d8d2", "bots": ["c2 (Foundations)", 
       const face = faceOf(c, name);
       const i = c.image_uris || face?.image_uris || c.card_faces?.[0]?.image_uris;
       if (!i?.art_crop) return none(404);
-      if (!(await realFetch(BASE + local(i.art_crop))).ok) return none(502);
+      const r = await realFetch(BASE + local(i.art_crop));
+      if (!r.ok) throw new Error('image ' + r.status);
       return json({ name, image_uris: { art_crop: local(i.art_crop) } });
     };
-    const answer = async (look, give) => {
+    const answer = async (name, look, give) => {
       try {
         const c = await look();
         return c ? await give(c) : none(404);
       } catch (e) {
+        log('card picture: ' + name + ': ' + e.message); // so a copied log says why a card stood blank
         return none(502);
       }
     };
     return {
-      art: (name) => answer(async () => await stored(name) || record(name), // any version of a record has the picture
+      art: (name) => answer(name, async () => await stored(name) || record(name), // any version of a record has the picture
         (c) => images(c, name)),
-      tokenArt: (q) => answer(() => token(q), (c) => images(c, q.get('exact'))),
-      text: (name) => answer(() => record(name, 2000), async (c) => {
+      tokenArt: (q) => answer(q.get('exact'), () => token(q), (c) => images(c, q.get('exact'))),
+      text: (name) => answer(name, () => record(name, 2000), async (c) => {
         const melded = c.melded && await record(c.melded, 2000).catch(() => null);
         const whole = c.v >= VERSION && (!c.melded || melded?.v >= VERSION);
         return json(facts(c, name, melded), whole ? {} : { 'X-Gorge-Stale': '1' }); // shown now, asked for again later
@@ -1024,7 +1028,7 @@ self.battlesphereMade = {"engine": "1bbc6792d8d2", "bots": ["c2 (Foundations)", 
     splashEl.hidden = text === null;
     splashEl.querySelector('p').textContent = text || '';
   };
-  const SHARED = 'Sent after each game: both decks, every move (undone ones too), the result, the bot\'s time limit, where the game was resumed, and the versions of game and bot. Used only to improve the bot: '
+  const SHARED = 'Sent after each game: both decks, every move (undone ones too), the result, the bot\'s time limit, how far into the game each choice was made and whether auto mode made it, where the game was resumed, and the versions of game and bot. Used only to improve the bot: '
     + 'to find its mistakes and see how often it wins. No name, account, device number or time of day. Cloudflare stores the games and sees your IP address as they arrive; '
     + 'we don\'t keep it. Games are deleted within a year. Those with a pasted decklist, and those from before the notice, are not sent.';
   let tell = () => {}; // the notice that games are shared, in the lobby until it is answered
