@@ -1,4 +1,4 @@
-self.battlesphereMade = {"engine": "30c10198d2d5", "bots": ["c2 (Foundations)", "c2 (Modern Horizons 3)"], "app": "4aee0d0bf717", "nets": {"fdn": {"name": "c2 (Foundations)", "net": "3f3af38897c2"}, "mh3": {"name": "c2 (Modern Horizons 3)", "net": "bc5c6451eb3d"}}, "share": {"url": "https://battlesphere-games.battlesphere.workers.dev", "askInEU": false}};
+self.battlesphereMade = {"engine": "67bc987c0bfb", "bots": ["c2 (Foundations)", "c2 (Modern Horizons 3)"], "app": "03d746687a78", "nets": {"fdn": {"name": "c2 (Foundations)", "net": "3f3af38897c2"}, "mh3": {"name": "c2 (Modern Horizons 3)", "net": "bc5c6451eb3d"}}, "share": {"url": "https://battlesphere-games.battlesphere.workers.dev", "askInEU": false}};
 // What the game screen is told about a printed card, from Scryfall's record of it: the same answer as the server's
 // (server/gorged/art.go in the engine: facts, faceFacts, asFaces); test/facts.test.js compares the two.
 'use strict';
@@ -182,8 +182,12 @@ self.battlesphereMade = {"engine": "30c10198d2d5", "bots": ["c2 (Foundations)", 
       }).catch(() => {}).finally(() => { asking = null; });
     };
 
-    let sending;
+    let sending, later;
     const send = () => (sending ||= (async () => {
+      // A game too young to go, as after the app is reopened, is looked at again when its time has come.
+      const young = (state().waiting || []).map((x) => x.at + SETTLED - now()).filter((ms) => ms > 0);
+      clearTimeout(later);
+      if (young.length && active()) later = setTimeout(send, Math.min(SETTLED, ...young) + 1000);
       for (const item of state().waiting || []) {
         if (!active()) return;
         if (now() - item.at < SETTLED) continue; // the last answer may still be taken back, and the game go on
@@ -556,10 +560,11 @@ self.battlesphereMade = {"engine": "30c10198d2d5", "bots": ["c2 (Foundations)", 
   const GAME = 'webapp.game';
   // Which questions and menus a game is played with, kept in the saved game: an answer is a place in a menu, so in a changed
   // menu it means another play. 4: every MH3 card (29 Dec 2026), which changed menus of both sets. 5: the engine's payment
-  // planner (30 Dec 2026). 6: costs that pick several cards, such as two sacrifices (31 Dec 2026). Raise it with every engine
+  // planner (30 Dec 2026). 6: costs that pick several cards, such as two sacrifices (31 Dec 2026). 7: announced choices add events,
+  // which renumber every later question (2 Jan 2027). Raise it with every engine
   // that changes one; a game with other rules isn't resumed. A saved game with noSolver goes on without the planner
   // (webapp/go/keep.go); only test/combat-target-save.json, saved before there was one, has it.
-  const RULES = 6;
+  const RULES = 7;
   const resumable = (g) => g.rules === RULES;
   // The lobby's decks, by card set: raised when they change, because a seed deals from the list. The server gets the list
   // before (webapp/decks-before) when the saved game began with it. test_battlesphere.py pins these to the folders.
